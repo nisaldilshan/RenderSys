@@ -266,11 +266,9 @@ public:
 												RenderSys::InstanceTagComponent>();
 			for (auto entity : view)
 			{
-				auto& meshComponent = view.get<RenderSys::MeshComponent>(entity);
-				auto& instanceTagComponent = view.get<RenderSys::InstanceTagComponent>(entity);
-				for (auto& subMesh : meshComponent.m_Mesh->subMeshes)
-					subMesh.m_InstanceCount = instanceTagComponent.GetInstanceCount();
-				m_renderer->RenderMesh(meshComponent);
+				const auto& meshComponent = view.get<RenderSys::MeshComponent>(entity);
+				const auto& instanceTagComponent = view.get<RenderSys::InstanceTagComponent>(entity);
+				m_renderer->RenderMesh(meshComponent, instanceTagComponent.GetInstanceCount());
 			}
 
 			m_renderer->EndRenderPass();

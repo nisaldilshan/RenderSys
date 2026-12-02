@@ -228,12 +228,10 @@ public:
 												RenderSys::InstanceTagComponent>();
 			for (auto entity : view)
 			{
-				auto& meshComponent = view.get<RenderSys::MeshComponent>(entity);
+				const auto& meshComponent = view.get<RenderSys::MeshComponent>(entity);
 				// Every primitive of the mesh draws all its instances, e.g. one per placed robot
 				const uint32_t instanceCount = view.get<RenderSys::InstanceTagComponent>(entity).GetInstanceCount();
-				for (auto& subMesh : meshComponent.m_Mesh->subMeshes)
-					subMesh.m_InstanceCount = instanceCount;
-				m_renderer->RenderMesh(meshComponent);
+				m_renderer->RenderMesh(meshComponent, instanceCount);
 			}
 
 			m_renderer->EndRenderPass();
