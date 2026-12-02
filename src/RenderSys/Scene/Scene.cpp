@@ -261,10 +261,11 @@ void Scene::AddMeshInstanceOfEntity(const uint32_t instanceIndex, entt::entity& 
 		BindInstanceResource(meshComponent, CreateInstanceResource(instanceTag->GetInstanceBuffer()));
 	}
 
+	// The instance entity only owns a transform slot: the source entity draws every instance. It gets no MeshComponent,
+	// which would have no resources, so a render view without InstanceTagComponent cannot pick it up.
 	const auto name = IndexedName(meshComponent.m_Name, INSTANCE_NAME_SUFFIX, instanceIndex);
 	auto instanceEntity = CreateInstanceSlotEntity(name, parentNodeIndex, instanceTag->GetInstanceBuffer(), instanceIndex, translation);
 	instanceTag->AddInstance(instanceEntity);
-	m_Registry.emplace<RenderSys::MeshComponent>(instanceEntity, "", meshComponent.m_Mesh);
 	instanceTag->GetInstanceBuffer()->Update();
 }
 

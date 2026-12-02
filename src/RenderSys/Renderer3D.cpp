@@ -144,9 +144,9 @@ void Renderer3D::EndFrame()
     m_rendererBackend->SubmitCommandBuffer();
 }
 
-void Renderer3D::RenderMesh(const RenderSys::MeshComponent& meshComponent)
+void Renderer3D::RenderMesh(const RenderSys::MeshComponent& meshComponent, uint32_t instanceCount)
 {
-    m_rendererBackend->RenderMesh(meshComponent);
+    m_rendererBackend->RenderMesh(meshComponent, instanceCount);
 }
 
 void Renderer3D::BeginRenderPass()

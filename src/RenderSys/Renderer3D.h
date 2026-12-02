@@ -57,7 +57,10 @@ public:
     void RenderIndexed(uint32_t uniformIndex);
     void BeginFrame();
     void EndFrame();
-    void RenderMesh(const RenderSys::MeshComponent& meshComponent);
+    // Draws instanceCount instances of every submesh, from slot meshComponent.m_FirstInstance of the entity's instance
+    // buffer. Pass the entity's InstanceTagComponent::GetInstanceCount(). The count is per entity, so it is not kept on
+    // the Mesh, which copies and instances share. A mesh without an instance binding is skipped.
+    void RenderMesh(const RenderSys::MeshComponent& meshComponent, uint32_t instanceCount);
     void BeginRenderPass();
     void EndRenderPass();
 
