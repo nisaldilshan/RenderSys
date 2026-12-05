@@ -445,7 +445,7 @@ void WebGPURenderer3D::RenderIndexed()
     }
 }
 
-void WebGPURenderer3D::RenderMesh(const RenderSys::MeshComponent &meshComponent)
+void WebGPURenderer3D::RenderMesh(const RenderSys::MeshComponent &meshComponent, uint32_t instanceCount)
 {
 }
 

@@ -55,7 +55,7 @@ public:
     void BindResources();
     void Render();
     void RenderIndexed();
-    void RenderMesh(const RenderSys::MeshComponent& meshComponent);
+    void RenderMesh(const RenderSys::MeshComponent& meshComponent, uint32_t instanceCount);
     uint64_t GetDescriptorSet();
     void BeginRenderPass();
     void EndRenderPass();

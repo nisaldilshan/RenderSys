@@ -50,7 +50,6 @@ struct SubMesh
     uint32_t m_FirstVertex = 0;
     uint32_t m_IndexCount = 0;
     uint32_t m_VertexCount = 0;
-    uint32_t m_InstanceCount = 1;
     std::shared_ptr<Material> m_Material = nullptr;
 };
 

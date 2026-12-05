@@ -16,10 +16,21 @@
 #include <RenderSys/MaterialFeatures.h>
 
 #include <array>
+#include <atomic>
 #include <iostream>
 
 namespace RenderSys
 {
+
+namespace
+{
+// RenderMesh runs every frame, so each kind of skipped draw is reported only the first time it happens
+void ReportSkippedMesh(std::atomic<bool>& reported, const std::string& meshName, const char* reason)
+{
+    if (!reported.exchange(true, std::memory_order_relaxed))
+        std::cerr << "RenderMesh: skipped mesh '" << meshName << "': " << reason << std::endl;
+}
+} // namespace
 
 VulkanRenderer3D::VulkanRenderer3D()
 {
@@ -755,74 +766,94 @@ void VulkanRenderer3D::RenderIndexed()
     }
 }
 
-void VulkanRenderer3D::RenderMesh(const RenderSys::MeshComponent& meshComponent, const bool shadowPass)
+void VulkanRenderer3D::RenderMesh(const RenderSys::MeshComponent& meshComponent, const uint32_t instanceCount, const bool shadowPass)
 {
+    if (instanceCount == 0)
+        return;
+
+    // These are checked at runtime and not only by assert: with NDEBUG, a mismatch would index m_SubMeshResources past
+    // its end, and a missing vertex buffer would dereference the map's end iterator.
     const auto& mesh = meshComponent.m_Mesh;
-    auto vertexIndexBufferInfoIter = m_vertexIndexBufferInfoMap.find(mesh->vertexBufferID);
-    assert(vertexIndexBufferInfoIter != m_vertexIndexBufferInfoMap.end());
-    const auto& vertexIndexBufferInfo = vertexIndexBufferInfoIter->second;
-    VkDeviceSize offset = 0;
-    vkCmdBindVertexBuffers(m_commandBuffer, 0, 1, &vertexIndexBufferInfo->m_vertexBuffer, &offset);
-    if (vertexIndexBufferInfo->m_indexCount > 0)
+    if (!mesh || mesh->subMeshes.size() != meshComponent.m_SubMeshResources.size())
     {
-        assert(vertexIndexBufferInfo->m_indexBuffer != VK_NULL_HANDLE);
-        vkCmdBindIndexBuffer(m_commandBuffer, vertexIndexBufferInfo->m_indexBuffer, offset, VK_INDEX_TYPE_UINT32);
-    }
-
-    assert(m_mainBindGroup != VK_NULL_HANDLE);
-    assert(mesh->subMeshes.size() == meshComponent.m_SubMeshResources.size());
-    for (size_t i = 0; i < mesh->subMeshes.size(); i++)
-    {
-        const auto& subMesh = mesh->subMeshes[i];
-        const auto& resource = meshComponent.m_SubMeshResources[i];
-        assert(subMesh.m_Material);
-        if (shadowPass)
-            RenderSubMesh(mesh->vertexBufferID, subMesh, resource, meshComponent.m_FirstInstance, m_shadowRenderPipeline->GetPipelineLayout());
-        else
-            RenderSubMesh(mesh->vertexBufferID, subMesh, resource, meshComponent.m_FirstInstance, m_pbrRenderPipeline->GetPipelineLayout());
-    }
-}
-
-void VulkanRenderer3D::RenderSubMesh(const uint32_t vertexBufferID, const RenderSys::SubMesh& subMesh, const std::shared_ptr<RenderSys::Resource>& resource, const uint32_t firstInstance, VkPipelineLayout pipelineLayout)
-{
-    auto materialBindGroup = subMesh.m_Material->GetDescriptor()->GetPlatformDescriptor()->m_bindGroup;
-    assert(materialBindGroup != VK_NULL_HANDLE);
-    assert(resource);
-    auto resourceBindGroup = resource->GetDescriptor()->GetPlatformDescriptor()->m_bindGroup;
-    assert(resourceBindGroup != VK_NULL_HANDLE);
-    std::vector<VkDescriptorSet> descriptorsets{m_mainBindGroup, materialBindGroup, resourceBindGroup};
-
-    vkCmdBindDescriptorSets(m_commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0
-                                , descriptorsets.size(), descriptorsets.data()
-                                , 0, nullptr);
-    vkCmdPushConstants(m_commandBuffer, pipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 
-                    sizeof(RenderSys::MaterialProperties), &subMesh.m_Material->GetMaterialProperties());
-
-    assert(vertexBufferID >= 1);
-    const auto& vertexIndexBufferInfoIter = m_vertexIndexBufferInfoMap.find(vertexBufferID);
-    if (vertexIndexBufferInfoIter == m_vertexIndexBufferInfoMap.end())
-    {
-        std::cout << "Error: could not find vertexIndexBufferInfo!" << std::endl;
+        // m_SubMeshResources is sized when the component is made, so a submesh added to the Mesh later ends up here
+        static std::atomic<bool> reported{false};
+        ReportSkippedMesh(reported, meshComponent.m_Name, "it has no Mesh, or the Mesh's submesh count does not match the component's resources");
         assert(false);
         return;
     }
 
-    auto vertexIndexBufferInfo = vertexIndexBufferInfoIter->second;
-    if (vertexIndexBufferInfo->m_indexCount > 0)
+    const auto vertexIndexBufferInfoIter = m_vertexIndexBufferInfoMap.find(mesh->vertexBufferID);
+    if (vertexIndexBufferInfoIter == m_vertexIndexBufferInfoMap.end())
     {
-        assert(subMesh.m_InstanceCount > 0);
+        static std::atomic<bool> reported{false};
+        ReportSkippedMesh(reported, meshComponent.m_Name, "no vertex buffer was uploaded for it");
+        assert(false);
+        return;
+    }
+    const Vulkan::VertexIndexBufferInfo& vertexIndexBufferInfo = *vertexIndexBufferInfoIter->second;
+
+    VkDeviceSize offset = 0;
+    vkCmdBindVertexBuffers(m_commandBuffer, 0, 1, &vertexIndexBufferInfo.m_vertexBuffer, &offset);
+    if (vertexIndexBufferInfo.m_indexCount > 0)
+    {
+        assert(vertexIndexBufferInfo.m_indexBuffer != VK_NULL_HANDLE);
+        vkCmdBindIndexBuffer(m_commandBuffer, vertexIndexBufferInfo.m_indexBuffer, offset, VK_INDEX_TYPE_UINT32);
+    }
+
+    assert(m_mainBindGroup != VK_NULL_HANDLE);
+    const VkPipelineLayout pipelineLayout = shadowPass ? m_shadowRenderPipeline->GetPipelineLayout() : m_pbrRenderPipeline->GetPipelineLayout();
+    for (size_t i = 0; i < mesh->subMeshes.size(); i++)
+    {
+        const auto& subMesh = mesh->subMeshes[i];
+        const auto& resource = meshComponent.m_SubMeshResources[i];
+        if (!resource)
+        {
+            // A mesh entity that was never instanced or copied has no instance buffer to draw from
+            static std::atomic<bool> reported{false};
+            ReportSkippedMesh(reported, meshComponent.m_Name, "it has no instance resource (it was never instanced or copied)");
+            continue;
+        }
+        if (!subMesh.m_Material)
+        {
+            static std::atomic<bool> reported{false};
+            ReportSkippedMesh(reported, meshComponent.m_Name, "a submesh has no material");
+            assert(false);
+            continue;
+        }
+        RenderSubMesh(subMesh, *resource, vertexIndexBufferInfo, meshComponent.m_FirstInstance, instanceCount, pipelineLayout);
+    }
+}
+
+void VulkanRenderer3D::RenderSubMesh(const RenderSys::SubMesh& subMesh, const RenderSys::Resource& resource, const Vulkan::VertexIndexBufferInfo& vertexIndexBufferInfo,
+                                     const uint32_t firstInstance, const uint32_t instanceCount, VkPipelineLayout pipelineLayout)
+{
+    auto materialBindGroup = subMesh.m_Material->GetDescriptor()->GetPlatformDescriptor()->m_bindGroup;
+    assert(materialBindGroup != VK_NULL_HANDLE);
+    auto resourceBindGroup = resource.GetDescriptor()->GetPlatformDescriptor()->m_bindGroup;
+    assert(resourceBindGroup != VK_NULL_HANDLE);
+    const std::array<VkDescriptorSet, 3> descriptorsets{m_mainBindGroup, materialBindGroup, resourceBindGroup};
+
+    vkCmdBindDescriptorSets(m_commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0
+                                , static_cast<uint32_t>(descriptorsets.size()), descriptorsets.data()
+                                , 0, nullptr);
+    vkCmdPushConstants(m_commandBuffer, pipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 
+                    sizeof(RenderSys::MaterialProperties), &subMesh.m_Material->GetMaterialProperties());
+
+    if (vertexIndexBufferInfo.m_indexCount > 0)
+    {
         if (subMesh.m_IndexCount > 0)
         {
-            vkCmdDrawIndexed(m_commandBuffer, subMesh.m_IndexCount, subMesh.m_InstanceCount, subMesh.m_FirstIndex, 0, firstInstance);
+            vkCmdDrawIndexed(m_commandBuffer, subMesh.m_IndexCount, instanceCount, subMesh.m_FirstIndex, 0, firstInstance);
         }
         else
         {
-            vkCmdDrawIndexed(m_commandBuffer, vertexIndexBufferInfo->m_indexCount, subMesh.m_InstanceCount, 0, 0, firstInstance);
+            vkCmdDrawIndexed(m_commandBuffer, vertexIndexBufferInfo.m_indexCount, instanceCount, 0, 0, firstInstance);
         }
     }
     else
     {
-        vkCmdDraw(m_commandBuffer, vertexIndexBufferInfo->m_vertexCount, 1, 0, firstInstance);
+        vkCmdDraw(m_commandBuffer, vertexIndexBufferInfo.m_vertexCount, instanceCount, 0, firstInstance);
     }
 }
 
@@ -1006,8 +1037,9 @@ void VulkanRenderer3D::RenderShadowMap(entt::registry& entityRegistry)
                                                 RenderSys::InstanceTagComponent>();
     for (auto entity : view)
     {
-        auto& meshComponent = view.get<RenderSys::MeshComponent>(entity);
-        RenderMesh(meshComponent, true);
+        const auto& meshComponent = view.get<RenderSys::MeshComponent>(entity);
+        const auto& instanceTag = view.get<RenderSys::InstanceTagComponent>(entity);
+        RenderMesh(meshComponent, instanceTag.GetInstanceCount(), true);
     }
 }
 

@@ -67,7 +67,7 @@ public:
     void BindResources();
     void Render();
     void RenderIndexed();
-    void RenderMesh(const RenderSys::MeshComponent& meshComponent, const bool shadowPass = false);
+    void RenderMesh(const RenderSys::MeshComponent& meshComponent, const uint32_t instanceCount, const bool shadowPass = false);
     void DrawPlane();
     void DrawCube();
     uint64_t GetDescriptorSet();
@@ -95,7 +95,8 @@ public:
     const GpuFrameTimings& GetGpuTimings() const { return m_gpuTimer.GetTimings(); }
 
 private:
-    void RenderSubMesh(const uint32_t vertexBufferID, const RenderSys::SubMesh& subMesh, const std::shared_ptr<RenderSys::Resource>& resource, const uint32_t firstInstance, VkPipelineLayout pipelineLayout);
+    void RenderSubMesh(const RenderSys::SubMesh& subMesh, const RenderSys::Resource& resource, const Vulkan::VertexIndexBufferInfo& vertexIndexBufferInfo,
+                       const uint32_t firstInstance, const uint32_t instanceCount, VkPipelineLayout pipelineLayout);
     void CreateDefaultTextureSampler();
     void CreateRenderPass();
     void CreateCommandBuffers();
