@@ -200,58 +200,63 @@ void Scene::printNodeGraph() const
 	std::cout << " -- Scene end --" << std::endl;
 }
 
-void Scene::AddInstanceOfSubTree(const uint32_t instanceIndex, const glm::vec3& pos, const uint32_t subTreeNodeIndex, uint32_t parent)
+entt::entity Scene::AddInstanceOfSubTree(const uint32_t instanceIndex, const glm::mat4& placement, const uint32_t subTreeNodeIndex, uint32_t parent)
 {
-	AddSubTree(instanceIndex, pos, subTreeNodeIndex, parent, INSTANCE_NAME_SUFFIX, &Scene::AddMeshInstanceOfEntity);
+	return AddSubTree(instanceIndex, placement, subTreeNodeIndex, parent, INSTANCE_NAME_SUFFIX, &Scene::AddMeshInstanceOfEntity);
 }
 
-void Scene::AddCopyOfSubTree(const uint32_t copyIndex, const glm::vec3& pos, const uint32_t subTreeNodeIndex, uint32_t parent)
+entt::entity Scene::AddCopyOfSubTree(const uint32_t copyIndex, const glm::mat4& placement, const uint32_t subTreeNodeIndex, uint32_t parent)
 {
-	AddSubTree(copyIndex, pos, subTreeNodeIndex, parent, COPY_NAME_SUFFIX, &Scene::AddCopyOfEntity);
+	return AddSubTree(copyIndex, placement, subTreeNodeIndex, parent, COPY_NAME_SUFFIX, &Scene::AddCopyOfEntity);
 }
 
-// Mesh entities among the children are handed to addMeshEntity. A non-mesh child of the root gets a new node under
-// the instanced root, and deeper non-mesh nodes are walked into that node.
-void Scene::AddSubTree(const uint32_t index, const glm::vec3& pos, const uint32_t subTreeNodeIndex, uint32_t parent, const char* nameSuffix, AddMeshEntityFn addMeshEntity)
+// The instance is one root entity holding the placement, with one slot entity per mesh of the subtree directly under
+// it. A slot's local transform is its mesh node's matrix relative to the subtree root, so the source hierarchy is
+// flattened: an instance costs one entity plus one per mesh, however deep the model is.
+entt::entity Scene::AddSubTree(const uint32_t index, const glm::mat4& placement, const uint32_t subTreeNodeIndex, uint32_t parent, const char* nameSuffix, AddMeshEntityFn addMeshEntity)
 {
-	const std::vector<uint32_t> children = m_sceneGraph.GetNode(subTreeNodeIndex).GetChildren();
+	const auto name = IndexedName(m_sceneGraph.GetNode(subTreeNodeIndex).GetName(), nameSuffix, index);
+	auto instanceRoot = CreateEntity(name);
+	const uint32_t instanceRootNodeIndex = m_sceneGraph.CreateNode(parent, instanceRoot, name);
+	m_Registry.get<TransformComponent>(instanceRoot).SetMat4Local(placement);
+
+	AddMeshesOfSubTree(index, subTreeNodeIndex, glm::mat4(1.0f), instanceRootNodeIndex, addMeshEntity);
+	return instanceRoot;
+}
+
+// Walks the source subtree, accumulating each node's local transform (the subtree root's included), and hands every
+// mesh node to addMeshEntity with its accumulated matrix. Children of mesh nodes are walked too.
+void Scene::AddMeshesOfSubTree(const uint32_t index, const uint32_t sourceNodeIndex, const glm::mat4& parentModelMatrix, const uint32_t instanceRootNodeIndex, AddMeshEntityFn addMeshEntity)
+{
+	auto sourceEntity = m_sceneGraph.GetNode(sourceNodeIndex).GetGameObject();
+	assert(sourceEntity != entt::null);
+	const glm::mat4 modelMatrix = parentModelMatrix * m_Registry.get<TransformComponent>(sourceEntity).GetMat4Local();
+	if (m_Registry.all_of<MeshComponent>(sourceEntity))
+	{
+		(this->*addMeshEntity)(index, sourceEntity, modelMatrix, instanceRootNodeIndex);
+	}
+
+	// Copied: adding slot nodes can reallocate the scene graph's node storage.
+	const std::vector<uint32_t> children = m_sceneGraph.GetNode(sourceNodeIndex).GetChildren();
 	for (auto childNodeIndex : children)
 	{
-		auto& childNode = m_sceneGraph.GetNode(childNodeIndex);
-		auto nodeEntity = childNode.GetGameObject();
-		assert(nodeEntity != entt::null);
-		if (m_Registry.all_of<RenderSys::MeshComponent>(nodeEntity))
-		{
-			(this->*addMeshEntity)(index, nodeEntity, pos, parent);
-		}
-		else
-		{
-			if (subTreeNodeIndex == m_rootNodeIndex)
-			{
-				// need a proper entity copy mechanism here.
-				const auto name = IndexedName(childNode.GetName(), nameSuffix, index);
-				auto modelTop = CreateEntity(name);
-				parent = m_sceneGraph.CreateNode(m_instancedRootNodeIndex, modelTop, name);
-			}
-			AddSubTree(index, pos, childNodeIndex, parent, nameSuffix, addMeshEntity);
-		}
+		AddMeshesOfSubTree(index, childNodeIndex, modelMatrix, instanceRootNodeIndex, addMeshEntity);
 	}
 }
 
-entt::entity Scene::CreateInstanceSlotEntity(const std::string& name, const uint32_t parentNodeIndex, const std::shared_ptr<InstanceBuffer>& instanceBuffer, const uint32_t slot, const glm::vec3& translation)
+entt::entity Scene::CreateInstanceSlotEntity(const std::string& name, const uint32_t parentNodeIndex, const std::shared_ptr<InstanceBuffer>& instanceBuffer, const uint32_t slot, const glm::mat4& modelMatrix)
 {
 	auto entity = CreateEntity(name);
 	m_sceneGraph.CreateNode(parentNodeIndex, entity, name);
 
 	RenderSys::TransformComponent& transform{m_Registry.get<RenderSys::TransformComponent>(entity)};
 	transform.SetInstance(instanceBuffer, slot);
-	transform.SetScale(glm::vec3(0.05f));
-	transform.SetTranslation(translation);
+	transform.SetMat4Local(modelMatrix);
 	transform.UpdateMat4Global();
 	return entity;
 }
 
-void Scene::AddMeshInstanceOfEntity(const uint32_t instanceIndex, entt::entity& entity, const glm::vec3& translation, const uint32_t parentNodeIndex)
+void Scene::AddMeshInstanceOfEntity(const uint32_t instanceIndex, entt::entity& entity, const glm::mat4& modelMatrix, const uint32_t parentNodeIndex)
 {
 	auto& meshComponent = m_Registry.get<MeshComponent>(entity);
 	auto* instanceTag = m_Registry.try_get<InstanceTagComponent>(entity);
@@ -264,12 +269,12 @@ void Scene::AddMeshInstanceOfEntity(const uint32_t instanceIndex, entt::entity& 
 	// The instance entity only owns a transform slot: the source entity draws every instance. It gets no MeshComponent,
 	// which would have no resources, so a render view without InstanceTagComponent cannot pick it up.
 	const auto name = IndexedName(meshComponent.m_Name, INSTANCE_NAME_SUFFIX, instanceIndex);
-	auto instanceEntity = CreateInstanceSlotEntity(name, parentNodeIndex, instanceTag->GetInstanceBuffer(), instanceIndex, translation);
+	auto instanceEntity = CreateInstanceSlotEntity(name, parentNodeIndex, instanceTag->GetInstanceBuffer(), instanceIndex, modelMatrix);
 	instanceTag->AddInstance(instanceEntity);
 	instanceTag->GetInstanceBuffer()->Update();
 }
 
-void Scene::AddCopyOfEntity(const uint32_t copyIndex, entt::entity &entity, const glm::vec3 &translation, const uint32_t parentNodeIndex)
+void Scene::AddCopyOfEntity(const uint32_t copyIndex, entt::entity &entity, const glm::mat4& modelMatrix, const uint32_t parentNodeIndex)
 {
 	auto& meshComponent = m_Registry.get<MeshComponent>(entity);
 
@@ -286,7 +291,7 @@ void Scene::AddCopyOfEntity(const uint32_t copyIndex, entt::entity &entity, cons
 
 	// The buffer is uploaded by Scene::Update once all transforms writing into it are final.
 	const auto name = IndexedName(meshComponent.m_Name, COPY_NAME_SUFFIX, copyIndex);
-	auto copy = CreateInstanceSlotEntity(name, parentNodeIndex, block.m_instanceBuffer, slot, translation);
+	auto copy = CreateInstanceSlotEntity(name, parentNodeIndex, block.m_instanceBuffer, slot, modelMatrix);
 
 	// Share the immutable mesh asset; per-entity resource bindings live on the component.
 	// Each copy is still drawn on its own, reading only its slot of the shared buffer.

@@ -144,7 +144,9 @@ public:
 			m_renderer->SetIndexBufferData(vertexBufID, meshComponent.m_Mesh->m_meshData->indices);
 		}
 
-		m_scene->AddInstanceOfSubTree(0, glm::vec3(0.0f, 0.0f, 0.0f), m_scene->m_rootNodeIndex, m_scene->m_instancedRootNodeIndex);
+		// Sponza's own node scale is 0.008, so 6.25 keeps it at the size the camera and shadow bounds are set up for
+		// (0.05 per model unit).
+		m_scene->AddInstanceOfSubTree(0, glm::scale(glm::mat4(1.0f), glm::vec3(6.25f)), m_scene->m_rootNodeIndex, m_scene->m_instancedRootNodeIndex);
 		m_scene->AddDirectionalLight(glm::vec3(0.0f), glm::vec3(0.0f), glm::vec3(1.0f)); // aimLightAtSun aims it every frame
 
 		std::vector<RenderSys::BindGroupLayoutEntry> bindingLayoutEntries(3);

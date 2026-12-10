@@ -1,3 +1,7 @@
 add_executable(HeadlessRender HeadlessRender/main.cpp)
 target_link_libraries(HeadlessRender PRIVATE RenderSys3D)
 add_test(NAME HeadlessRender COMMAND HeadlessRender)
+
+add_executable(InstanceTransforms InstanceTransforms/main.cpp)
+target_link_libraries(InstanceTransforms PRIVATE RenderSys3D)
+add_test(NAME InstanceTransforms COMMAND InstanceTransforms)
