@@ -181,6 +181,8 @@ public:
 
 		constexpr int N = 32;
 		constexpr float spacing = 12.0f; 
+		// The Woman's Armature node scales by 0.01, so 5 keeps her at 0.05 per model unit, the size the grid is spaced for.
+		constexpr float kModelScale = 5.0f;
 		int instanceId = 0;
 
 		// Loop to create the NxN grid
@@ -189,7 +191,7 @@ public:
 				glm::vec3 position(x * spacing, 0.0f, z * spacing);
 				m_scene->AddCopyOfSubTree(
 					instanceId, 
-					position, 
+					glm::scale(glm::translate(glm::mat4(1.0f), position), glm::vec3(kModelScale)), 
 					m_scene->m_rootNodeIndex, 
 					m_scene->m_instancedRootNodeIndex
 				);
