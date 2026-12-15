@@ -1,12 +1,10 @@
 #include "TagAndIDComponents.h"
-#include <resources/Shaders/ShaderResource.h>
 
 namespace RenderSys
 {
 
 void InstanceTagComponent::AddInstance(entt::entity instanceEntity)
 {
-    assert(m_instances.size() < MAX_INSTANCE);
     m_instances.emplace_back(instanceEntity);
 }
 

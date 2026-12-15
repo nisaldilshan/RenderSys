@@ -16,6 +16,9 @@ public:
     void UnmapBuffer();
     void WriteToBuffer(const void *data);
     bool Flush();
+
+    static size_t GetMaxStorageBufferRange();
+    static void WaitForGpuIdle();
     const VkDescriptorBufferInfo& GetBufferInfo() const;
 
 private:

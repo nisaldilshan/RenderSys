@@ -5,11 +5,17 @@
 // Two cases target TransformComponent's storage: a rotated mesh under a non-uniformly scaled node, whose flattened
 // matrix has shear that translation, rotation and scale cannot hold, and rotations of exactly 90 deg about Y (a node
 // and an instance placement), where a round trip through Euler angles loses about 0.02 deg.
+// A second scene adds 200 instances, more than the 64 an instance buffer starts with, so every mesh's buffer grows
+// twice (64 -> 128 -> 256) and its descriptor must follow the new buffer.
 #include <RenderSys/Renderer3D.h>
 #include <RenderSys/Vulkan/VulkanContext.h>
 #include <RenderSys/Scene/Scene.h>
 #include <RenderSys/Scene/Model.h>
 #include <RenderSys/Components/TransformComponent.h>
+#include <RenderSys/Components/MeshComponent.h>
+#include <RenderSys/Components/TagAndIDComponents.h>
+#include <RenderSys/InstanceBuffer.h>
+#include <RenderSys/Resource.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -86,26 +92,111 @@ bool Near(const glm::mat4& a, const glm::mat4& b)
 }
 
 // Compares the world matrix of every slot under the instance root with placement * the expected mesh matrices.
-bool CheckInstance(RenderSys::Scene& scene, entt::entity instanceRoot, const glm::mat4& placement, const char* label)
+// With verbose false, only mismatches are printed.
+bool CheckInstance(RenderSys::Scene& scene, entt::entity instanceRoot, const glm::mat4& placement, const char* label,
+                   bool verbose = true)
 {
     const uint32_t rootNode = scene.m_sceneGraph.GetTreeNodeIndex(instanceRoot);
     const std::vector<uint32_t> slots = scene.GetSceneGraphTreeNode(rootNode).GetChildren();
     const std::vector<glm::mat4> expected = ExpectedMeshMatrices();
     bool ok = slots.size() == expected.size();
-    printf("  %s: %zu slots, expected %zu\n", label, slots.size(), expected.size());
+    if (verbose || !ok)
+        printf("  %s: %zu slots, expected %zu\n", label, slots.size(), expected.size());
     for (size_t i = 0; i < std::min(slots.size(), expected.size()); i++)
     {
         const auto entity = scene.GetSceneGraphTreeNode(slots[i]).GetGameObject();
         const glm::mat4& actual = scene.m_Registry.get<RenderSys::TransformComponent>(entity).GetMat4Global();
         const glm::mat4 want = placement * expected[i];
         const bool match = Near(actual, want);
-        printf("    slot %zu translation (%.3f %.3f %.3f), expected (%.3f %.3f %.3f): %s\n", i,
-               actual[3][0], actual[3][1], actual[3][2], want[3][0], want[3][1], want[3][2], match ? "ok" : "MISMATCH");
+        if (verbose || !match)
+            printf("    %s slot %zu translation (%.3f %.3f %.3f), expected (%.3f %.3f %.3f): %s\n", label, i,
+                   actual[3][0], actual[3][1], actual[3][2], want[3][0], want[3][1], want[3][2], match ? "ok" : "MISMATCH");
         ok &= match;
         if (!match)
             for (int r = 0; r < 4; r++)
                 printf("      row %d: actual % .3f % .3f % .3f % .3f | expected % .3f % .3f % .3f % .3f\n", r,
                        actual[0][r], actual[1][r], actual[2][r], actual[3][r], want[0][r], want[1][r], want[2][r], want[3][r]);
+    }
+    return ok;
+}
+
+// The mesh entities of the subtree, depth first: the same order as the slots under each instance root.
+void CollectMeshEntities(RenderSys::Scene& scene, uint32_t node, std::vector<entt::entity>& meshEntities)
+{
+    const auto entity = scene.GetSceneGraphTreeNode(node).GetGameObject();
+    if (scene.m_Registry.all_of<RenderSys::MeshComponent>(entity))
+        meshEntities.push_back(entity);
+    for (auto child : scene.GetSceneGraphTreeNode(node).GetChildren())
+        CollectMeshEntities(scene, child, meshEntities);
+}
+
+// 200 instances of the model: more than an instance buffer's starting capacity of 64, so every mesh's buffer grows
+// from 64 to 128 to 256 while the instances are added.
+bool CheckManyInstances(const std::filesystem::path& modelPath)
+{
+    constexpr uint32_t kInstanceCount = 200;
+    constexpr uint32_t kExpectedCapacity = 256;
+    printf("  %u instances, device limit %u instances per buffer\n", kInstanceCount,
+           RenderSys::InstanceBuffer::GetMaxCapacity());
+
+    RenderSys::Scene scene;
+    RenderSys::Model model(scene);
+    if (!model.load(modelPath))
+        return false;
+    const uint32_t modelNode = scene.GetSceneGraphTreeNode(scene.m_rootNodeIndex).GetChildren().at(0);
+
+    std::vector<entt::entity> roots;
+    for (uint32_t i = 0; i < kInstanceCount; i++)
+        roots.push_back(scene.AddInstanceOfSubTree(i, Translate(float(i), 0, 0), modelNode, scene.m_instancedRootNodeIndex));
+    scene.Update();
+
+    // 1. Every instance keeps the model's node transforms.
+    bool ok = true;
+    uint32_t matchingInstances = 0;
+    for (uint32_t i = 0; i < kInstanceCount; i++)
+    {
+        const std::string label = "many instance " + std::to_string(i);
+        const bool match = CheckInstance(scene, roots[i], Translate(float(i), 0, 0), label.c_str(), false);
+        matchingInstances += match ? 1 : 0;
+        ok &= match;
+    }
+    printf("  instance roots matching: %u of %u\n", matchingInstances, kInstanceCount);
+
+    std::vector<entt::entity> meshEntities;
+    CollectMeshEntities(scene, modelNode, meshEntities);
+    ok &= meshEntities.size() == ExpectedMeshMatrices().size();
+    for (size_t m = 0; m < meshEntities.size(); m++)
+    {
+        const auto& meshComponent = scene.m_Registry.get<RenderSys::MeshComponent>(meshEntities[m]);
+        const auto& instanceTag = scene.m_Registry.get<RenderSys::InstanceTagComponent>(meshEntities[m]);
+        const auto instanceBuffer = instanceTag.GetInstanceBuffer();
+
+        // 2. The buffer holds every instance and grew to the next power of two.
+        const bool countOk = instanceTag.GetInstanceCount() == kInstanceCount;
+        const bool capacityOk = instanceBuffer->GetCapacity() == kExpectedCapacity;
+
+        // 3. Every slot holds the world matrix of its slot entity, including the slots past 64.
+        uint32_t matchingSlots = 0;
+        for (uint32_t i = 0; i < kInstanceCount; i++)
+        {
+            const uint32_t rootNode = scene.m_sceneGraph.GetTreeNodeIndex(roots[i]);
+            const auto slotEntity = scene.GetSceneGraphTreeNode(scene.GetSceneGraphTreeNode(rootNode).GetChildren().at(m)).GetGameObject();
+            const glm::mat4& world = scene.m_Registry.get<RenderSys::TransformComponent>(slotEntity).GetMat4Global();
+            if (Near(instanceBuffer->GetModelMatrix(i), world))
+                matchingSlots++;
+            else
+                printf("    mesh %zu slot %u: buffer matrix differs from the slot entity's world matrix\n", m, i);
+        }
+
+        // 4. The mesh's resource (the descriptor set the draw binds) uses the current buffer, not the first one.
+        bool resourceOk = !meshComponent.m_SubMeshResources.empty();
+        for (const auto& resource : meshComponent.m_SubMeshResources)
+            resourceOk &= resource && resource->GetBuffer(RenderSys::Resource::INSTANCE_BUFFER_INDEX) == instanceBuffer->GetBuffer();
+
+        printf("  mesh %zu: %u instances, capacity %u (expected %u), %u of %u slots match, resource uses current buffer: %s\n",
+               m, instanceTag.GetInstanceCount(), instanceBuffer->GetCapacity(), kExpectedCapacity, matchingSlots,
+               kInstanceCount, resourceOk ? "yes" : "NO");
+        ok &= countOk && capacityOk && matchingSlots == kInstanceCount && resourceOk;
     }
     return ok;
 }
@@ -139,6 +230,7 @@ bool RunChecks(const std::filesystem::path& modelPath)
         ok &= CheckInstance(scene, instanceA, Translate(0, 2, 0) * Rotate(90, {0, 1, 0}), "instance 1 moved");
         ok &= CheckInstance(scene, instanceB, placementB, "instance 2 unchanged");
     }
+    ok &= CheckManyInstances(modelPath);
     renderer->Destroy();
     return ok;
 }

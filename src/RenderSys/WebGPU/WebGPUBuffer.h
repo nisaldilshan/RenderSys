@@ -15,6 +15,9 @@ public:
     void WriteToBuffer(const void *data);
     bool Flush();
 
+    static size_t GetMaxStorageBufferRange();
+    static void WaitForGpuIdle();
+
 private:
     void* m_mapped = nullptr;
 };

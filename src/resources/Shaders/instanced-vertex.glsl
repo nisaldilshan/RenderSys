@@ -17,7 +17,7 @@ struct InstanceData
 
 layout(set = 2, binding = 0) readonly buffer InstanceBuffer
 {
-    InstanceData m_InstanceData[MAX_INSTANCE];
+    InstanceData m_InstanceData[];
 } uboInstanced;
 
 layout (location = 0) in vec3 aPos;
