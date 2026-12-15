@@ -1,6 +1,7 @@
 #version 460
 
 #include "ShaderResource.h"
+#include "normal-transform.glsl"
 #include "ShaderLighting.h"
 
 layout(set = 0, binding = 0) uniform UniformBufferObject {
@@ -53,7 +54,7 @@ void main()
     gl_Position = ubo.projectionMatrix * ubo.viewMatrix * worldPosition;
     out_viewDirection = ubo.cameraWorldPosition - worldPosition.xyz;
     out_uv = in_uv;
-	out_normal = (modelMatrix * vec4(in_normal, 0.0)).xyz;
+    out_normal = transformNormal(modelMatrix, in_normal);
     out_tangent = vec4((modelMatrix * vec4(in_tangent.xyz, 0.0)).xyz, in_tangent.w);
 
     // Normal offset: look the receiver up from a point moved off its surface, so a surface does not shadow
