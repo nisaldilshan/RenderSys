@@ -39,4 +39,14 @@ bool Buffer::Flush()
     return false;
 }
 
+size_t Buffer::GetMaxStorageBufferRange()
+{
+    return BufferType::GetMaxStorageBufferRange();
+}
+
+void Buffer::WaitForGpuIdle()
+{
+    BufferType::WaitForGpuIdle();
+}
+
 } // namespace RenderSys

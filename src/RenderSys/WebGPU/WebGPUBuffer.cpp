@@ -37,4 +37,14 @@ bool WebGPUBuffer::Flush()
     return false;
 }
 
+size_t WebGPUBuffer::GetMaxStorageBufferRange()
+{
+    // WebGPU's default maxStorageBufferBindingSize; this backend doesn't create GPU buffers yet
+    return 128ull * 1024 * 1024;
+}
+
+void WebGPUBuffer::WaitForGpuIdle()
+{
+}
+
 } // namespace RenderSys

@@ -77,6 +77,9 @@ public:
     bool Flush();
 
     std::shared_ptr<BufferType> GetPlatformBuffer() const { return m_platformBuffer; }
+
+    static size_t GetMaxStorageBufferRange(); // largest storage buffer a shader can bind, in bytes
+    static void WaitForGpuIdle();             // returns once the GPU has finished all submitted work
 private:
     std::shared_ptr<BufferType> m_platformBuffer;
 };

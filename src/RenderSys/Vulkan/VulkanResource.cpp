@@ -147,6 +147,9 @@ void VulkanResourceDescriptor::AttachBuffer(uint32_t binding, const std::shared_
 void VulkanResourceDescriptor::Init()
 {
     vkUpdateDescriptorSets(Vulkan::GetDevice(), m_Writes.size(), m_Writes.data(), 0, nullptr);
+    // The writes point into the attached buffers. Drop them, so a later AttachBuffer and Init (when a buffer
+    // is replaced) doesn't apply a write whose buffer has been freed.
+    m_Writes.clear();
 }
 
 } // namespace RenderSys

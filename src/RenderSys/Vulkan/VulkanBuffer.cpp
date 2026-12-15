@@ -89,4 +89,19 @@ const VkDescriptorBufferInfo& VulkanBuffer::GetBufferInfo() const
     return m_bufferInfo;
 }
 
+size_t VulkanBuffer::GetMaxStorageBufferRange()
+{
+    static const size_t maxRange = []() {
+        VkPhysicalDeviceProperties properties{};
+        vkGetPhysicalDeviceProperties(RenderSys::Vulkan::GetPhysicalDevice(), &properties);
+        return static_cast<size_t>(properties.limits.maxStorageBufferRange);
+    }();
+    return maxRange;
+}
+
+void VulkanBuffer::WaitForGpuIdle()
+{
+    vkDeviceWaitIdle(RenderSys::Vulkan::GetDevice());
+}
+
 } // namespace RenderSys

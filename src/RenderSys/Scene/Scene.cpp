@@ -266,6 +266,19 @@ void Scene::AddMeshInstanceOfEntity(const uint32_t instanceIndex, entt::entity& 
 		BindInstanceResource(meshComponent, CreateInstanceResource(instanceTag->GetInstanceBuffer()));
 	}
 
+	// Make room for this instance. If the buffer grew, point the mesh's resource at the new GPU buffer.
+	const auto instanceBuffer = instanceTag->GetInstanceBuffer();
+	const auto bufferBefore = instanceBuffer->GetBuffer();
+	if (!instanceBuffer->Reserve(instanceTag->GetInstanceCount() + 1))
+		return; // over the device limit; Reserve has logged it
+	if (instanceBuffer->GetBuffer() != bufferBefore && !meshComponent.m_SubMeshResources.empty())
+	{
+		// BindInstanceResource gave every submesh the same resource, so one update covers all of them
+		auto& resource = meshComponent.m_SubMeshResources.front();
+		resource->SetBuffer(Resource::INSTANCE_BUFFER_INDEX, instanceBuffer->GetBuffer()); // releases the old buffer
+		resource->Init(); // updates the existing descriptor set; Reserve has waited for the GPU
+	}
+
 	// The instance entity only owns a transform slot: the source entity draws every instance. It gets no MeshComponent,
 	// which would have no resources, so a render view without InstanceTagComponent cannot pick it up.
 	const auto name = IndexedName(meshComponent.m_Name, INSTANCE_NAME_SUFFIX, instanceIndex);

@@ -69,6 +69,7 @@ public:
 
     void SetBuffer(BufferIndices index, const std::shared_ptr<Buffer>& buffer);
     void Init();
+    std::shared_ptr<Buffer> GetBuffer(BufferIndices index) const { return m_ResourceBuffers[index]; }
     std::shared_ptr<ResourceDescriptor> GetDescriptor() const { return m_ResourceDescriptor; }
 private:
     std::shared_ptr<ResourceDescriptor> m_ResourceDescriptor;
