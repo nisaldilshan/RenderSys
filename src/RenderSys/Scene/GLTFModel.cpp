@@ -12,6 +12,7 @@
 
 #include <RenderSys/Components/TransformComponent.h>
 #include <RenderSys/Components/MeshComponent.h>
+#include <RenderSys/Components/TagAndIDComponents.h>
 #include <RenderSys/Scene/Scene.h>
 #include <RenderSys/MaterialFeatures.h>
 #include "Skeleton.h"
@@ -379,6 +380,18 @@ void GLTFModel::loadSkeletons()
 
 void GLTFModel::loadAnimations()
 {
+    // SkeletalAnimation only drives the joints of a skin. Without one, an animation of plain nodes (such as wheels that
+    // turn) would index the empty skeleton, so it is skipped.
+    if (m_gltfModel->skins.empty())
+    {
+        if (!m_gltfModel->animations.empty())
+        {
+            std::cout << "GLTFModel: skipping " << m_gltfModel->animations.size()
+                      << " animation(s): only animations of a skin are supported" << std::endl;
+        }
+        return;
+    }
+
     size_t numberOfAnimations = m_gltfModel->animations.size();
     for (size_t animationIndex = 0; animationIndex < numberOfAnimations; ++animationIndex)
     {
@@ -779,6 +792,10 @@ void GLTFModel::traverse(const uint32_t parent, uint32_t nodeIndex)
                                     node.name + "_" + std::to_string(nodeIndex);
     auto nodeEntity = m_sceneRef.CreateEntity(name);
     auto sceneNode = m_sceneRef.m_sceneGraph.CreateNode(parent, nodeEntity, name); 
+    if (!node.name.empty())
+    {
+        m_sceneRef.m_Registry.emplace<ModelNodeNameComponent>(nodeEntity, node.name);
+    }
 
     if (node.mesh > -1)
     {

@@ -32,6 +32,19 @@ public:
         : Tag(tag) {}
 };
 
+// The name of the node in the model file it was loaded from ("Lifter"). The scene graph name and the tag add the
+// node's index in the file ("Lifter_5") to keep names unique, so this keeps the name a caller knows from the model.
+class ModelNodeNameComponent
+{
+public:
+    std::string Name;
+
+    ModelNodeNameComponent() = default;
+    ModelNodeNameComponent(const ModelNodeNameComponent&) = default;
+    explicit ModelNodeNameComponent(const std::string& name)
+        : Name(name) {}
+};
+
 class InstanceTagComponent
 {
 public:

@@ -4,10 +4,14 @@
 #include <RenderSys/Components/TagAndIDComponents.h>
 #include <RenderSys/Components/LightComponents.h>
 #include <RenderSys/Components/CameraComponents.h>
+#include <RenderSys/Components/InstancePartsComponent.h>
 
 #include <glm/gtc/type_ptr.hpp>
+#define GLM_ENABLE_EXPERIMENTAL
+#include <glm/gtx/matrix_decompose.hpp>
 #include <imgui.h>
 #include <imgui_internal.h>
+#include <algorithm>
 #include <filesystem>
 #include <iostream>
 
@@ -30,7 +34,14 @@ namespace RenderSys
     void SceneHierarchyPanel::SetContext(const std::shared_ptr<Scene> scene)
     {
         m_Context = scene;
-        m_SelectionContext = {};
+        ClearSelection();
+    }
+
+    void SceneHierarchyPanel::ClearSelection()
+    {
+        m_SelectionContext = entt::null;
+        m_SelectedPart = {};
+        m_PartEdit.m_valid = false;
     }
 
     void SceneHierarchyPanel::OnImGuiRender()
@@ -47,7 +58,7 @@ namespace RenderSys
             DrawEntityNodes();
 
 			if (ImGui::IsMouseDown(0) && ImGui::IsWindowHovered())
-				m_SelectionContext = {};
+				ClearSelection();
 
 			// Right click on blank space
 			// if (ImGui::BeginPopupContextWindow(0, 1, false))
@@ -68,13 +79,24 @@ namespace RenderSys
         {
             DrawComponents(m_SelectionContext);
         }
+        else if (m_SelectedPart.m_instanceRoot != entt::null)
+        {
+            DrawInstancePartProperties();
+        }
 
         ImGui::End();
     }
     
     void SceneHierarchyPanel::SetSelectedEntity(entt::entity entity)
     {
+        ClearSelection();
         m_SelectionContext = entity;
+    }
+
+    void SceneHierarchyPanel::SelectInstancePart(entt::entity instanceRoot, uint32_t sourceNodeIndex)
+    {
+        ClearSelection();
+        m_SelectedPart = {instanceRoot, sourceNodeIndex};
     }
 
     void SceneHierarchyPanel::DrawEntityNodes()
@@ -96,11 +118,15 @@ namespace RenderSys
             tag = m_Context->m_Registry.get<TagComponent>(entity).Tag;
         }
 
+        // An instance root lists the nodes of its model, which can be posed per instance, in place of its mesh slots.
+        // A slot holds a matrix that the instance recomputes from those nodes, so it is not shown for editing.
+        const auto* parts = m_Context->m_Registry.try_get<InstancePartsComponent>(entity);
+
         ImGuiTreeNodeFlags flags = (m_SelectionContext == entity ? ImGuiTreeNodeFlags_Selected : 0) | ImGuiTreeNodeFlags_OpenOnArrow;
         flags |= ImGuiTreeNodeFlags_SpanAvailWidth;
 
         // Check if entity has children
-        bool hasChildren = false;
+        bool hasChildren = parts != nullptr;
         if (node.GetChildren().size() > 0)
         {
             hasChildren = true;
@@ -113,7 +139,7 @@ namespace RenderSys
 
         if (ImGui::IsItemClicked())
         {
-            m_SelectionContext = entity;
+            SetSelectedEntity(entity);
         }
 
         bool entityDeleted = false;
@@ -127,19 +153,60 @@ namespace RenderSys
 
         if (opened && hasChildren)
         {
+            if (parts)
+            {
+                // Under its own ID: part IDs are source node indices, which could equal a child entity's ID
+                ImGui::PushID("Parts");
+                DrawInstancePartNodeRecursive(entity, parts->m_sourceRootNodeIndex);
+                ImGui::PopID();
+            }
+
             auto& children = node.GetChildren();
             for (auto child : children)
             {
-                DrawEntityNodeRecursive(m_Context->GetSceneGraphTreeNode(child));
+                auto& childNode = m_Context->GetSceneGraphTreeNode(child);
+                const auto isSlot = [&](const InstancePartsComponent::Slot& slot) { return slot.m_entity == childNode.GetGameObject(); };
+                if (parts && std::any_of(parts->m_slots.begin(), parts->m_slots.end(), isSlot))
+                    continue;
+                DrawEntityNodeRecursive(childNode);
             }
             ImGui::TreePop();
         }
 
         if (entityDeleted)
         {
-            if (m_SelectionContext == entity)
-                m_SelectionContext = {};
+            if (m_SelectionContext == entity || m_SelectedPart.m_instanceRoot == entity)
+                ClearSelection();
             m_Context->DestroyEntity(entity);
+        }
+    }
+
+    // A node of the instance's source subtree, and the nodes below it
+    void SceneHierarchyPanel::DrawInstancePartNodeRecursive(entt::entity instanceRoot, uint32_t sourceNodeIndex)
+    {
+        auto& sourceNode = m_Context->GetSceneGraphTreeNode(sourceNodeIndex);
+        const bool selected = m_SelectedPart.m_instanceRoot == instanceRoot && m_SelectedPart.m_sourceNodeIndex == sourceNodeIndex;
+        const bool hasChildren = sourceNode.Children() > 0;
+
+        ImGuiTreeNodeFlags flags = (selected ? ImGuiTreeNodeFlags_Selected : 0) | ImGuiTreeNodeFlags_OpenOnArrow;
+        flags |= ImGuiTreeNodeFlags_SpanAvailWidth;
+        if (!hasChildren)
+            flags |= ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen;
+
+        // Every instance of the model shows the same source nodes: the ID is unique within the instance root's node
+        const bool opened = ImGui::TreeNodeEx((void*)(uint64_t)sourceNodeIndex, flags, "%s", sourceNode.GetName().c_str());
+        if (ImGui::IsItemClicked())
+        {
+            SelectInstancePart(instanceRoot, sourceNodeIndex);
+        }
+
+        if (opened && hasChildren)
+        {
+            for (auto child : sourceNode.GetChildren())
+            {
+                DrawInstancePartNodeRecursive(instanceRoot, child);
+            }
+            ImGui::TreePop();
         }
     }
 
@@ -453,4 +520,76 @@ namespace RenderSys
 		// 	ImGui::DragFloat("Restitution Threshold", &component.RestitutionThreshold, 0.01f, 0.0f);
 		// });
 	}
+
+    // Edits the selected part's local transform for its instance only, with the same controls as a Transform component
+    void SceneHierarchyPanel::DrawInstancePartProperties()
+    {
+        const auto [instanceRoot, sourceNodeIndex] = m_SelectedPart;
+        const auto local = m_Context->GetInstancePartTransform(instanceRoot, sourceNodeIndex);
+        if (!local)
+        {
+            ClearSelection(); // the instance is gone
+            return;
+        }
+
+        auto& registry = m_Context->m_Registry;
+        const auto& sourceNode = m_Context->GetSceneGraphTreeNode(sourceNodeIndex);
+        ImGui::TextUnformatted(sourceNode.GetName().c_str());
+        ImGui::TextDisabled("Part of %s", registry.get<TagComponent>(instanceRoot).Tag.c_str());
+        if (const auto* mesh = registry.try_get<MeshComponent>(sourceNode.GetGameObject()))
+        {
+            ImGui::TextDisabled("Mesh: %s", mesh->m_Name.c_str());
+        }
+
+        if (!m_PartEdit.m_valid || m_PartEdit.m_local != *local)
+        {
+            glm::quat rotation;
+            glm::vec3 skew;
+            glm::vec4 perspective;
+            glm::decompose(*local, m_PartEdit.m_scale, rotation, m_PartEdit.m_translation, skew, perspective);
+            m_PartEdit.m_rotationDegrees = glm::degrees(glm::eulerAngles(rotation));
+            m_PartEdit.m_local = *local;
+            m_PartEdit.m_valid = true;
+        }
+
+        constexpr ImGuiTreeNodeFlags treeNodeFlags = ImGuiTreeNodeFlags_DefaultOpen |
+                                                     ImGuiTreeNodeFlags_Framed |
+                                                     ImGuiTreeNodeFlags_SpanAvailWidth |
+                                                     ImGuiTreeNodeFlags_FramePadding;
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2{ 4,4 });
+        ImGui::Separator();
+        const bool open = ImGui::TreeNodeEx("PartTransform", treeNodeFlags, "Transform");
+        ImGui::PopStyleVar();
+        ImGui::SetItemTooltip("Relative to the parent node, for this instance only");
+        if (!open)
+        {
+            return;
+        }
+
+        auto translation = m_PartEdit.m_translation;
+        auto rotationDegrees = m_PartEdit.m_rotationDegrees;
+        auto scale = m_PartEdit.m_scale;
+        DrawVec3Control("Position", translation, 0.0f, 80.0f);
+        DrawVec3Control("Rotation", rotationDegrees, 0.0f, 80.0f);
+        DrawVec3Control("Scale", scale, 1.0f, 80.0f);
+        if (translation != m_PartEdit.m_translation || rotationDegrees != m_PartEdit.m_rotationDegrees || scale != m_PartEdit.m_scale)
+        {
+            // Built like TransformComponent builds its matrix, from a quaternion of the Euler angles
+            const glm::mat4 edited = glm::translate(glm::mat4(1.0f), translation) *
+                                     glm::mat4_cast(glm::quat(glm::radians(rotationDegrees))) *
+                                     glm::scale(glm::mat4(1.0f), scale);
+            m_Context->SetInstancePartTransform(instanceRoot, sourceNodeIndex, edited);
+            m_PartEdit = {edited, translation, rotationDegrees, scale, true};
+        }
+
+        const bool posed = registry.get<InstancePartsComponent>(instanceRoot).FindPartTransform(sourceNodeIndex) != nullptr;
+        ImGui::BeginDisabled(!posed);
+        if (ImGui::Button("Reset to model pose"))
+        {
+            // The fields follow next frame, when the part reports the source node's transform again
+            m_Context->ResetInstancePartTransform(instanceRoot, sourceNodeIndex);
+        }
+        ImGui::EndDisabled();
+        ImGui::TreePop();
+    }
 }
