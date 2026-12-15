@@ -27,6 +27,9 @@ namespace RenderSys
         const glm::vec3 &GetRotation() const { return m_Rotation; }
         const glm::vec3 &GetTranslation() const { return m_Translation; }
 
+        // Keeps the matrix as given, including shear that translation, rotation and scale cannot express (a flattened
+        // rotated node under a non-uniformly scaled one). The getters return its decomposition. SetTranslation keeps
+        // the rest of the matrix; SetRotation and SetScale rebuild it from translation, rotation and scale.
         void SetMat4Local(const glm::mat4 &mat4);
         void SetMat4Global(const glm::mat4 &parent);
         void UpdateMat4Global();
@@ -58,9 +61,11 @@ namespace RenderSys
 
         // local
         glm::vec3 m_Scale = glm::vec3{1.0f};
-        glm::vec3 m_Rotation{0.0f};
+        glm::vec3 m_Rotation{0.0f}; // Euler angles, for the getter and the change callback
+        glm::quat m_Quaternion{1.0f, 0.0f, 0.0f, 0.0f}; // builds the matrix: no Euler round trip, no gimbal pole
         glm::vec3 m_Translation{0.0f};
         glm::mat4 m_Mat4Local = glm::mat4(1.0f);
+        bool m_LocalFromMatrix{false}; // m_Mat4Local was set by SetMat4Local and is not rebuilt from the parts
 
         // global
         glm::mat4 m_Mat4Global = glm::mat4(1.0f);
