@@ -5,6 +5,7 @@
 #include <RenderSys/Components/TransformComponent.h>
 #include <RenderSys/Components/LightComponents.h>
 #include <RenderSys/Components/CameraComponents.h>
+#include <RenderSys/Components/InstancePartsComponent.h>
 #include <RenderSys/Utils/threadpool.hpp>
 #include <resources/Shaders/ShaderResource.h>
 #include <algorithm>
@@ -37,6 +38,48 @@ std::shared_ptr<Resource> CreateInstanceResource(const std::shared_ptr<InstanceB
 void BindInstanceResource(MeshComponent& meshComponent, const std::shared_ptr<Resource>& resource)
 {
 	std::fill(meshComponent.m_SubMeshResources.begin(), meshComponent.m_SubMeshResources.end(), resource);
+}
+
+// Calls visit(nodeIndex, entity, modelMatrix) for every node of the subtree under nodeIndex, depth first with parents
+// before children. modelMatrix is the product of the local transforms from the subtree root down to the node, both
+// included, where a node with a part transform in parts uses that instead of its own (parts may be null).
+// visit may add nodes to the scene graph. The walk goes on to the children a node has when visit returns for it.
+template <typename Visit>
+void VisitSubTree(SceneGraph& sceneGraph, entt::registry& registry, const uint32_t nodeIndex, const glm::mat4& parentModelMatrix,
+                  const InstancePartsComponent* parts, Visit& visit)
+{
+	const auto entity = sceneGraph.GetNode(nodeIndex).GetGameObject();
+	assert(entity != entt::null);
+	const glm::mat4* partTransform = parts ? parts->FindPartTransform(nodeIndex) : nullptr;
+	const glm::mat4 modelMatrix = parentModelMatrix * (partTransform ? *partTransform : registry.get<TransformComponent>(entity).GetMat4Local());
+	visit(nodeIndex, entity, modelMatrix);
+
+	// The node is looked up again for each child: adding nodes can reallocate the scene graph's node storage.
+	const uint32_t childCount = sceneGraph.GetNode(nodeIndex).Children();
+	for (uint32_t child = 0; child < childCount; child++)
+	{
+		VisitSubTree(sceneGraph, registry, sceneGraph.GetNode(nodeIndex).GetChild(child), modelMatrix, parts, visit);
+	}
+}
+
+// The first node of the subtree under nodeIndex, depth first, for which match(nodeIndex) is true, else NODE_INVALID
+template <typename Match>
+uint32_t FindInSubTree(SceneGraph& sceneGraph, const uint32_t nodeIndex, const Match& match)
+{
+	if (match(nodeIndex))
+	{
+		return nodeIndex;
+	}
+	const auto& node = sceneGraph.GetNode(nodeIndex);
+	for (uint32_t child = 0; child < node.Children(); child++)
+	{
+		const uint32_t found = FindInSubTree(sceneGraph, node.GetChild(child), match);
+		if (found != SceneGraph::NODE_INVALID)
+		{
+			return found;
+		}
+	}
+	return SceneGraph::NODE_INVALID;
 }
 }
 
@@ -86,10 +129,14 @@ void Scene::DestroyAllEntities()
 		DestroyEntity(entity);
 	}
 	m_copyInstanceGroups.clear();
+	m_instancesWithChangedParts.clear();
 }
 
 void Scene::Update()
 {
+	// Before the transform update, which carries the slot matrices this writes into the instance buffers
+	UpdateInstanceParts();
+
 	// Update the transform cache for the root node
 	UpdateTransformCacheParallel(m_instancedRootNodeIndex);
 
@@ -212,7 +259,8 @@ entt::entity Scene::AddCopyOfSubTree(const uint32_t copyIndex, const glm::mat4& 
 
 // The instance is one root entity holding the placement, with one slot entity per mesh of the subtree directly under
 // it. A slot's local transform is its mesh node's matrix relative to the subtree root, so the source hierarchy is
-// flattened: an instance costs one entity plus one per mesh, however deep the model is.
+// flattened: an instance costs one entity plus one per mesh, however deep the model is. The root's
+// InstancePartsComponent remembers which node each slot came from, so the nodes can still be posed per instance.
 entt::entity Scene::AddSubTree(const uint32_t index, const glm::mat4& placement, const uint32_t subTreeNodeIndex, uint32_t parent, const char* nameSuffix, AddMeshEntityFn addMeshEntity)
 {
 	const auto name = IndexedName(m_sceneGraph.GetNode(subTreeNodeIndex).GetName(), nameSuffix, index);
@@ -220,28 +268,158 @@ entt::entity Scene::AddSubTree(const uint32_t index, const glm::mat4& placement,
 	const uint32_t instanceRootNodeIndex = m_sceneGraph.CreateNode(parent, instanceRoot, name);
 	m_Registry.get<TransformComponent>(instanceRoot).SetMat4Local(placement);
 
-	AddMeshesOfSubTree(index, subTreeNodeIndex, glm::mat4(1.0f), instanceRootNodeIndex, addMeshEntity);
+	// Every mesh node of the subtree, children of mesh nodes included, gets a slot holding its accumulated matrix
+	InstancePartsComponent parts(subTreeNodeIndex);
+	auto addSlot = [&](const uint32_t nodeIndex, const entt::entity sourceEntity, const glm::mat4& modelMatrix)
+	{
+		if (!m_Registry.all_of<MeshComponent>(sourceEntity))
+		{
+			return;
+		}
+		const auto slot = (this->*addMeshEntity)(index, sourceEntity, modelMatrix, instanceRootNodeIndex);
+		if (slot != entt::null)
+		{
+			parts.m_slots.push_back({nodeIndex, slot});
+		}
+	};
+	VisitSubTree(m_sceneGraph, m_Registry, subTreeNodeIndex, glm::mat4(1.0f), nullptr, addSlot);
+	m_Registry.emplace<InstancePartsComponent>(instanceRoot, std::move(parts));
 	return instanceRoot;
 }
 
-// Walks the source subtree, accumulating each node's local transform (the subtree root's included), and hands every
-// mesh node to addMeshEntity with its accumulated matrix. Children of mesh nodes are walked too.
-void Scene::AddMeshesOfSubTree(const uint32_t index, const uint32_t sourceNodeIndex, const glm::mat4& parentModelMatrix, const uint32_t instanceRootNodeIndex, AddMeshEntityFn addMeshEntity)
+InstancePartsComponent* Scene::GetInstanceParts(const entt::entity instanceRoot)
 {
-	auto sourceEntity = m_sceneGraph.GetNode(sourceNodeIndex).GetGameObject();
-	assert(sourceEntity != entt::null);
-	const glm::mat4 modelMatrix = parentModelMatrix * m_Registry.get<TransformComponent>(sourceEntity).GetMat4Local();
-	if (m_Registry.all_of<MeshComponent>(sourceEntity))
+	return m_Registry.valid(instanceRoot) ? m_Registry.try_get<InstancePartsComponent>(instanceRoot) : nullptr;
+}
+
+bool Scene::IsInstancePart(const InstancePartsComponent& parts, const uint32_t sourceNodeIndex)
+{
+	const auto isNode = [sourceNodeIndex](const uint32_t nodeIndex) { return nodeIndex == sourceNodeIndex; };
+	return FindInSubTree(m_sceneGraph, parts.m_sourceRootNodeIndex, isNode) != SceneGraph::NODE_INVALID;
+}
+
+void Scene::MarkInstancePartsChanged(const entt::entity instanceRoot, InstancePartsComponent& parts)
+{
+	if (!parts.m_slotsOutdated)
 	{
-		(this->*addMeshEntity)(index, sourceEntity, modelMatrix, instanceRootNodeIndex);
+		parts.m_slotsOutdated = true;
+		m_instancesWithChangedParts.push_back(instanceRoot);
+	}
+}
+
+uint32_t Scene::FindInstancePart(const entt::entity instanceRoot, const std::string& name)
+{
+	const auto* parts = GetInstanceParts(instanceRoot);
+	if (!parts)
+	{
+		return SceneGraph::NODE_INVALID;
+	}
+	return FindInSubTree(m_sceneGraph, parts->m_sourceRootNodeIndex, [&](const uint32_t nodeIndex)
+	{
+		const auto& node = m_sceneGraph.GetNode(nodeIndex);
+		const auto* modelNodeName = m_Registry.try_get<ModelNodeNameComponent>(node.GetGameObject());
+		return node.GetName() == name || (modelNodeName && modelNodeName->Name == name);
+	});
+}
+
+bool Scene::SetInstancePartTransform(const entt::entity instanceRoot, const uint32_t sourceNodeIndex, const glm::mat4& local)
+{
+	auto* parts = GetInstanceParts(instanceRoot);
+	if (!parts)
+	{
+		return false;
 	}
 
-	// Copied: adding slot nodes can reallocate the scene graph's node storage.
-	const std::vector<uint32_t> children = m_sceneGraph.GetNode(sourceNodeIndex).GetChildren();
-	for (auto childNodeIndex : children)
+	auto& partTransforms = parts->m_partTransforms;
+	const auto existing = std::find_if(partTransforms.begin(), partTransforms.end(),
+		[sourceNodeIndex](const auto& part) { return part.m_sourceNodeIndex == sourceNodeIndex; });
+	if (existing == partTransforms.end())
 	{
-		AddMeshesOfSubTree(index, childNodeIndex, modelMatrix, instanceRootNodeIndex, addMeshEntity);
+		if (!IsInstancePart(*parts, sourceNodeIndex))
+		{
+			return false;
+		}
+		partTransforms.push_back({sourceNodeIndex, local});
 	}
+	else if (existing->m_local != local)
+	{
+		existing->m_local = local;
+	}
+	else
+	{
+		return true; // unchanged, e.g. a part that is driven every frame but did not move
+	}
+
+	MarkInstancePartsChanged(instanceRoot, *parts);
+	return true;
+}
+
+bool Scene::ResetInstancePartTransform(const entt::entity instanceRoot, const uint32_t sourceNodeIndex)
+{
+	auto* parts = GetInstanceParts(instanceRoot);
+	if (!parts)
+	{
+		return false;
+	}
+
+	auto& partTransforms = parts->m_partTransforms;
+	const auto existing = std::find_if(partTransforms.begin(), partTransforms.end(),
+		[sourceNodeIndex](const auto& part) { return part.m_sourceNodeIndex == sourceNodeIndex; });
+	if (existing == partTransforms.end())
+	{
+		return IsInstancePart(*parts, sourceNodeIndex); // already at the source's transform
+	}
+
+	partTransforms.erase(existing);
+	MarkInstancePartsChanged(instanceRoot, *parts);
+	return true;
+}
+
+std::optional<glm::mat4> Scene::GetInstancePartTransform(const entt::entity instanceRoot, const uint32_t sourceNodeIndex)
+{
+	const auto* parts = GetInstanceParts(instanceRoot);
+	if (!parts)
+	{
+		return std::nullopt;
+	}
+	if (const glm::mat4* local = parts->FindPartTransform(sourceNodeIndex))
+	{
+		return *local;
+	}
+	if (!IsInstancePart(*parts, sourceNodeIndex))
+	{
+		return std::nullopt;
+	}
+	return m_Registry.get<TransformComponent>(m_sceneGraph.GetNode(sourceNodeIndex).GetGameObject()).GetMat4Local();
+}
+
+// One walk of the source subtree per instance whose part transforms changed, writing every mesh node's matrix (part
+// transforms applied) into its slot. The transform update that follows in Update() carries the slots into the
+// instance buffers.
+void Scene::UpdateInstanceParts()
+{
+	for (const auto instanceRoot : m_instancesWithChangedParts)
+	{
+		auto* parts = GetInstanceParts(instanceRoot);
+		if (!parts)
+		{
+			continue; // destroyed since
+		}
+
+		size_t nextSlot = 0;
+		auto writeSlot = [&](const uint32_t nodeIndex, entt::entity, const glm::mat4& modelMatrix)
+		{
+			// The walk meets the mesh nodes in the order their slots were made
+			if (nextSlot < parts->m_slots.size() && parts->m_slots[nextSlot].m_sourceNodeIndex == nodeIndex)
+			{
+				m_Registry.get<TransformComponent>(parts->m_slots[nextSlot].m_entity).SetMat4Local(modelMatrix);
+				nextSlot++;
+			}
+		};
+		VisitSubTree(m_sceneGraph, m_Registry, parts->m_sourceRootNodeIndex, glm::mat4(1.0f), parts, writeSlot);
+		parts->m_slotsOutdated = false;
+	}
+	m_instancesWithChangedParts.clear();
 }
 
 entt::entity Scene::CreateInstanceSlotEntity(const std::string& name, const uint32_t parentNodeIndex, const std::shared_ptr<InstanceBuffer>& instanceBuffer, const uint32_t slot, const glm::mat4& modelMatrix)
@@ -256,7 +434,7 @@ entt::entity Scene::CreateInstanceSlotEntity(const std::string& name, const uint
 	return entity;
 }
 
-void Scene::AddMeshInstanceOfEntity(const uint32_t instanceIndex, entt::entity& entity, const glm::mat4& modelMatrix, const uint32_t parentNodeIndex)
+entt::entity Scene::AddMeshInstanceOfEntity(const uint32_t instanceIndex, const entt::entity entity, const glm::mat4& modelMatrix, const uint32_t parentNodeIndex)
 {
 	auto& meshComponent = m_Registry.get<MeshComponent>(entity);
 	auto* instanceTag = m_Registry.try_get<InstanceTagComponent>(entity);
@@ -271,7 +449,7 @@ void Scene::AddMeshInstanceOfEntity(const uint32_t instanceIndex, entt::entity& 
 	const uint32_t slot = instanceTag->GetInstanceCount();
 	const auto instanceBuffer = instanceTag->GetInstanceBuffer();
 	if (!instanceBuffer->Reserve(slot + 1))
-		return; // over the device limit; Reserve has logged it
+		return entt::null; // over the device limit; Reserve has logged it
 	for (auto& resource : meshComponent.m_SubMeshResources)
 	{
 		if (resource && resource->GetBuffer(Resource::INSTANCE_BUFFER_INDEX) != instanceBuffer->GetBuffer())
@@ -287,9 +465,10 @@ void Scene::AddMeshInstanceOfEntity(const uint32_t instanceIndex, entt::entity& 
 	const auto name = IndexedName(meshComponent.m_Name, INSTANCE_NAME_SUFFIX, instanceIndex);
 	auto instanceEntity = CreateInstanceSlotEntity(name, parentNodeIndex, instanceBuffer, slot, modelMatrix);
 	instanceTag->AddInstance(instanceEntity);
+	return instanceEntity;
 }
 
-void Scene::AddCopyOfEntity(const uint32_t copyIndex, entt::entity &entity, const glm::mat4& modelMatrix, const uint32_t parentNodeIndex)
+entt::entity Scene::AddCopyOfEntity(const uint32_t copyIndex, const entt::entity entity, const glm::mat4& modelMatrix, const uint32_t parentNodeIndex)
 {
 	auto& meshComponent = m_Registry.get<MeshComponent>(entity);
 
@@ -316,6 +495,7 @@ void Scene::AddCopyOfEntity(const uint32_t copyIndex, entt::entity &entity, cons
 
 	InstanceTagComponent& instanceTag{m_Registry.emplace<InstanceTagComponent>(copy, block.m_instanceBuffer)};
 	instanceTag.AddInstance(copy);
+	return copy;
 }
 
 void Scene::AddDirectionalLight(const glm::vec3 &direction, const glm::vec3 &position, const glm::vec3 &color)

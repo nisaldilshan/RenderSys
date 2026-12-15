@@ -15,6 +15,7 @@ if(RENDERER STREQUAL "Vulkan")
     add_subdirectory(3D/Advanced/2.GLTFModel)
     add_subdirectory(3D/Advanced/3.FirstAnimation)
     add_subdirectory(3D/Advanced/4.ShadowMapping)
+    add_subdirectory(3D/Advanced/5.InstanceParts)
 endif()
 
 if(RENDERER STREQUAL "WebGPU")
