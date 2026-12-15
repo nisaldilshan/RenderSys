@@ -2,14 +2,16 @@
 // a mesh and a mesh under a non-mesh node, with translations, rotations and a scale, and reuses one mesh twice.
 // Every slot matrix must equal placement * (the node transforms from the model root down to the mesh node).
 // Needs a Vulkan device, because instance buffers are GPU buffers. Exits with 0 on success.
-// Rotations stay away from 90 deg about Y: TransformComponent stores Euler angles, and glm::eulerAngles loses about
-// 0.02 deg at that gimbal pole, in the glTF loader as much as here.
+// Two cases target TransformComponent's storage: a rotated mesh under a non-uniformly scaled node, whose flattened
+// matrix has shear that translation, rotation and scale cannot hold, and rotations of exactly 90 deg about Y (a node
+// and an instance placement), where a round trip through Euler angles loses about 0.02 deg.
 #include <RenderSys/Renderer3D.h>
 #include <RenderSys/Vulkan/VulkanContext.h>
 #include <RenderSys/Scene/Scene.h>
 #include <RenderSys/Scene/Model.h>
 #include <RenderSys/Components/TransformComponent.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -24,18 +26,22 @@ namespace
 //   Robot [0]  translation (1, 0, 0), rotation 60 deg about Y
 //   ├── Body [1]  mesh 0, translation (0, 0.5, 0), scale 2
 //   │   └── Arm [2]  mesh 1, translation (0, 1, 0), rotation 90 deg about Z
-//   └── Joint [3]  no mesh, translation (0, 0, 3), rotation 45 deg about X
-//       └── Wheel [4]  mesh 0 again, translation (0.2, 0, 0)
+//   ├── Joint [3]  no mesh, translation (0, 0, 3), rotation 45 deg about X
+//   │   └── Wheel [4]  mesh 0 again, translation (0.2, 0, 0), rotation 90 deg about Y
+//   └── Lifter [5]  no mesh, translation (0, 0, -2), scale (1, 3, 1)
+//       └── Fork [6]  mesh 1 again, translation (0.5, 0, 0), rotation 45 deg about Z
 const char* kModel = R"({
   "asset": {"version": "2.0"},
   "scene": 0,
   "scenes": [{"nodes": [0]}],
   "nodes": [
-    {"name": "Robot", "children": [1, 3], "translation": [1, 0, 0], "rotation": [0, 0.5, 0, 0.86602540]},
+    {"name": "Robot", "children": [1, 3, 5], "translation": [1, 0, 0], "rotation": [0, 0.5, 0, 0.86602540]},
     {"name": "Body", "mesh": 0, "children": [2], "translation": [0, 0.5, 0], "scale": [2, 2, 2]},
     {"name": "Arm", "mesh": 1, "translation": [0, 1, 0], "rotation": [0, 0, 0.70710678, 0.70710678]},
     {"name": "Joint", "children": [4], "translation": [0, 0, 3], "rotation": [0.38268343, 0, 0, 0.92387953]},
-    {"name": "Wheel", "mesh": 0, "translation": [0.2, 0, 0]}
+    {"name": "Wheel", "mesh": 0, "translation": [0.2, 0, 0], "rotation": [0, 0.70710678, 0, 0.70710678]},
+    {"name": "Lifter", "children": [6], "translation": [0, 0, -2], "scale": [1, 3, 1]},
+    {"name": "Fork", "mesh": 1, "translation": [0.5, 0, 0], "rotation": [0, 0, 0.38268343, 0.92387953]}
   ],
   "meshes": [
     {"name": "Block", "primitives": [{"attributes": {"POSITION": 0}, "indices": 1}]},
@@ -55,6 +61,7 @@ const char* kModel = R"({
 glm::mat4 Translate(float x, float y, float z) { return glm::translate(glm::mat4(1.0f), glm::vec3(x, y, z)); }
 glm::mat4 Rotate(float degrees, const glm::vec3& axis) { return glm::rotate(glm::mat4(1.0f), glm::radians(degrees), axis); }
 glm::mat4 Scale(float s) { return glm::scale(glm::mat4(1.0f), glm::vec3(s)); }
+glm::mat4 Scale(float x, float y, float z) { return glm::scale(glm::mat4(1.0f), glm::vec3(x, y, z)); }
 
 // The mesh nodes' matrices in the model, in the order the instance's slots are created (depth first).
 std::vector<glm::mat4> ExpectedMeshMatrices()
@@ -63,8 +70,10 @@ std::vector<glm::mat4> ExpectedMeshMatrices()
     const glm::mat4 body = robot * Translate(0, 0.5f, 0) * Scale(2);
     const glm::mat4 arm = body * Translate(0, 1, 0) * Rotate(90, {0, 0, 1});
     const glm::mat4 joint = robot * Translate(0, 0, 3) * Rotate(45, {1, 0, 0});
-    const glm::mat4 wheel = joint * Translate(0.2f, 0, 0);
-    return {body, arm, wheel};
+    const glm::mat4 wheel = joint * Translate(0.2f, 0, 0) * Rotate(90, {0, 1, 0});
+    const glm::mat4 lifter = robot * Translate(0, 0, -2) * Scale(1, 3, 1);
+    const glm::mat4 fork = lifter * Translate(0.5f, 0, 0) * Rotate(45, {0, 0, 1});
+    return {body, arm, wheel, fork};
 }
 
 bool Near(const glm::mat4& a, const glm::mat4& b)
@@ -84,7 +93,7 @@ bool CheckInstance(RenderSys::Scene& scene, entt::entity instanceRoot, const glm
     const std::vector<glm::mat4> expected = ExpectedMeshMatrices();
     bool ok = slots.size() == expected.size();
     printf("  %s: %zu slots, expected %zu\n", label, slots.size(), expected.size());
-    for (size_t i = 0; ok && i < slots.size(); i++)
+    for (size_t i = 0; i < std::min(slots.size(), expected.size()); i++)
     {
         const auto entity = scene.GetSceneGraphTreeNode(slots[i]).GetGameObject();
         const glm::mat4& actual = scene.m_Registry.get<RenderSys::TransformComponent>(entity).GetMat4Global();
@@ -113,7 +122,7 @@ bool RunChecks(const std::filesystem::path& modelPath)
             return false;
         const uint32_t modelNode = scene.GetSceneGraphTreeNode(scene.m_rootNodeIndex).GetChildren().at(0);
 
-        const glm::mat4 placementA = Translate(10, 0, 0);
+        const glm::mat4 placementA = Translate(10, 0, 0) * Rotate(90, {0, 1, 0});
         const glm::mat4 placementB = Translate(0, 0, -5) * Rotate(30, {0, 1, 0}) * Scale(0.5f);
         const auto instanceA = scene.AddInstanceOfSubTree(0, placementA, modelNode, scene.m_instancedRootNodeIndex);
         const auto instanceB = scene.AddInstanceOfSubTree(1, placementB, modelNode, scene.m_instancedRootNodeIndex);
@@ -123,10 +132,11 @@ bool RunChecks(const std::filesystem::path& modelPath)
         ok &= CheckInstance(scene, instanceB, placementB, "instance 2");
         ok &= CheckInstance(scene, copy, placementB, "copy 1");
 
-        // Moving an instance's root moves all of its meshes and leaves the other instance alone.
+        // Moving an instance's root moves all of its meshes, keeps the root's rotation and leaves the other instance
+        // alone.
         scene.m_Registry.get<RenderSys::TransformComponent>(instanceA).SetTranslation({0, 2, 0});
         scene.Update();
-        ok &= CheckInstance(scene, instanceA, Translate(0, 2, 0), "instance 1 moved");
+        ok &= CheckInstance(scene, instanceA, Translate(0, 2, 0) * Rotate(90, {0, 1, 0}), "instance 1 moved");
         ok &= CheckInstance(scene, instanceB, placementB, "instance 2 unchanged");
     }
     renderer->Destroy();

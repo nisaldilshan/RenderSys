@@ -21,11 +21,14 @@ void TransformComponent::SetMat4Local(const glm::mat4 &mat4)
     glm::vec3 skew;
     glm::vec4 perspective;
     glm::decompose(mat4, scale, rotation, translation, skew, perspective);
-    glm::vec3 rotationEuler = glm::eulerAngles(rotation);
 
-    SetTranslation(translation);
-    SetRotation(rotationEuler);
-    SetScale(scale);
+    m_Translation = translation;
+    m_Quaternion = rotation;
+    m_Rotation = glm::eulerAngles(rotation);
+    m_Scale = scale;
+    m_Mat4Local = mat4;
+    m_LocalFromMatrix = true;
+    m_Dirty = true;
 }
 
 void TransformComponent::SetMat4Global(const glm::mat4 &parent)
@@ -90,31 +93,34 @@ void TransformComponent::SetInstance(std::shared_ptr<RenderSys::InstanceBuffer> 
 glm::vec3 TransformComponent::GetForwardVector() const
 {
     constexpr glm::vec3 LOCAL_FORWARD = {0.0f, 0.0f, 1.0f};
-    const glm::quat currentRotation = glm::quat(m_Rotation);
-    return glm::normalize(currentRotation * LOCAL_FORWARD);
+    return glm::normalize(m_Quaternion * LOCAL_FORWARD);
 }
 
 glm::vec3 TransformComponent::GetRightVector() const
 {
     constexpr glm::vec3 LOCAL_RIGHT = {1.0f, 0.0f, 0.0f};
-    const glm::quat currentRotation = glm::quat(m_Rotation);
-    return glm::normalize(currentRotation * LOCAL_RIGHT);
+    return glm::normalize(m_Quaternion * LOCAL_RIGHT);
 }
 
 glm::vec3 TransformComponent::GetUpVector() const
 {
     constexpr glm::vec3 LOCAL_UP = {0.0f, 1.0f, 0.0f};
-    const glm::quat currentRotation = glm::quat(m_Rotation);
-    return glm::normalize(currentRotation * LOCAL_UP);
+    return glm::normalize(m_Quaternion * LOCAL_UP);
 }
 
 void TransformComponent::RecalculateMatrices()
 {
-    auto scale = glm::scale(glm::mat4(1.0f), m_Scale);
-    auto rotation = glm::mat4_cast(glm::quat(m_Rotation));
-    auto translation = glm::translate(glm::mat4(1.0f), glm::vec3{m_Translation.x, m_Translation.y, m_Translation.z});
-
-    m_Mat4Local = translation * rotation * scale;
+    if (m_LocalFromMatrix)
+    {
+        m_Mat4Local[3] = glm::vec4(m_Translation, 1.0f);
+    }
+    else
+    {
+        auto scale = glm::scale(glm::mat4(1.0f), m_Scale);
+        auto rotation = glm::mat4_cast(m_Quaternion);
+        auto translation = glm::translate(glm::mat4(1.0f), m_Translation);
+        m_Mat4Local = translation * rotation * scale;
+    }
 
     m_Dirty = false;
 
@@ -141,6 +147,7 @@ void TransformComponent::SetScale(const glm::vec3 &scale)
         return; // No change, no need to recalculate
     }
     m_Scale = scale;
+    m_LocalFromMatrix = false;
     m_Dirty = true;
 }
 
@@ -151,14 +158,21 @@ void TransformComponent::SetRotation(const glm::vec3& rotation)
         return; // No change, no need to recalculate
     }
     m_Rotation = rotation;
+    m_Quaternion = glm::quat(rotation);
+    m_LocalFromMatrix = false;
     m_Dirty = true;
 }
 
 void TransformComponent::SetRotation(const glm::quat &quaternion)
 {
-    glm::vec3 convert = glm::eulerAngles(quaternion);
-    // ZYX - model in Blender
-    SetRotation(glm::vec3{convert.x, convert.y, convert.z});
+    if (m_Quaternion == quaternion)
+    {
+        return; // No change, no need to recalculate
+    }
+    m_Quaternion = glm::normalize(quaternion); // as the Euler round trip did; glTF rotations need not be unit length
+    m_Rotation = glm::eulerAngles(m_Quaternion);
+    m_LocalFromMatrix = false;
+    m_Dirty = true;
 }
 
 void TransformComponent::SetTranslation(const glm::vec3 &translation)
