@@ -1,0 +1,511 @@
+{
+  "asset": {
+    "version": "2.0",
+    "generator": "RenderSys generate_robot_arm.py"
+  },
+  "scene": 0,
+  "scenes": [
+    {
+      "name": "RobotArm",
+      "nodes": [
+        0
+      ]
+    }
+  ],
+  "nodes": [
+    {
+      "name": "Base",
+      "mesh": 0,
+      "children": [
+        1
+      ]
+    },
+    {
+      "name": "Turret",
+      "mesh": 1,
+      "translation": [
+        0.0,
+        0.2,
+        0.0
+      ],
+      "children": [
+        2
+      ]
+    },
+    {
+      "name": "UpperArm",
+      "mesh": 2,
+      "translation": [
+        0.0,
+        0.4,
+        0.0
+      ],
+      "children": [
+        3
+      ]
+    },
+    {
+      "name": "Forearm",
+      "mesh": 3,
+      "translation": [
+        0.0,
+        0.9,
+        0.0
+      ],
+      "children": [
+        4
+      ]
+    },
+    {
+      "name": "Wrist",
+      "mesh": 4,
+      "translation": [
+        0.0,
+        0.75,
+        0.0
+      ],
+      "children": [
+        5,
+        6
+      ]
+    },
+    {
+      "name": "FingerLeft",
+      "mesh": 5,
+      "translation": [
+        -0.06,
+        0.135,
+        0.0
+      ]
+    },
+    {
+      "name": "FingerRight",
+      "mesh": 5,
+      "translation": [
+        0.06,
+        0.135,
+        0.0
+      ]
+    }
+  ],
+  "meshes": [
+    {
+      "name": "Base",
+      "primitives": [
+        {
+          "attributes": {
+            "POSITION": 0,
+            "NORMAL": 1
+          },
+          "indices": 2,
+          "material": 0
+        }
+      ]
+    },
+    {
+      "name": "Turret",
+      "primitives": [
+        {
+          "attributes": {
+            "POSITION": 3,
+            "NORMAL": 4
+          },
+          "indices": 5,
+          "material": 1
+        }
+      ]
+    },
+    {
+      "name": "UpperArm",
+      "primitives": [
+        {
+          "attributes": {
+            "POSITION": 6,
+            "NORMAL": 7
+          },
+          "indices": 8,
+          "material": 2
+        }
+      ]
+    },
+    {
+      "name": "Forearm",
+      "primitives": [
+        {
+          "attributes": {
+            "POSITION": 9,
+            "NORMAL": 10
+          },
+          "indices": 11,
+          "material": 1
+        }
+      ]
+    },
+    {
+      "name": "Wrist",
+      "primitives": [
+        {
+          "attributes": {
+            "POSITION": 12,
+            "NORMAL": 13
+          },
+          "indices": 14,
+          "material": 0
+        }
+      ]
+    },
+    {
+      "name": "Finger",
+      "primitives": [
+        {
+          "attributes": {
+            "POSITION": 15,
+            "NORMAL": 16
+          },
+          "indices": 17,
+          "material": 3
+        }
+      ]
+    }
+  ],
+  "materials": [
+    {
+      "name": "Graphite",
+      "pbrMetallicRoughness": {
+        "baseColorFactor": [
+          0.05,
+          0.05,
+          0.055,
+          1.0
+        ],
+        "metallicFactor": 0.0,
+        "roughnessFactor": 0.6
+      }
+    },
+    {
+      "name": "SafetyOrange",
+      "pbrMetallicRoughness": {
+        "baseColorFactor": [
+          0.9,
+          0.25,
+          0.02,
+          1.0
+        ],
+        "metallicFactor": 0.0,
+        "roughnessFactor": 0.45
+      }
+    },
+    {
+      "name": "LightGrey",
+      "pbrMetallicRoughness": {
+        "baseColorFactor": [
+          0.75,
+          0.76,
+          0.78,
+          1.0
+        ],
+        "metallicFactor": 0.0,
+        "roughnessFactor": 0.4
+      }
+    },
+    {
+      "name": "Steel",
+      "pbrMetallicRoughness": {
+        "baseColorFactor": [
+          0.6,
+          0.61,
+          0.63,
+          1.0
+        ],
+        "metallicFactor": 1.0,
+        "roughnessFactor": 0.3
+      }
+    }
+  ],
+  "accessors": [
+    {
+      "bufferView": 0,
+      "componentType": 5126,
+      "count": 268,
+      "type": "VEC3",
+      "min": [
+        -0.3199999928474426,
+        0.0,
+        -0.3199999928474426
+      ],
+      "max": [
+        0.3199999928474426,
+        0.20000000298023224,
+        0.3199999928474426
+      ]
+    },
+    {
+      "bufferView": 1,
+      "componentType": 5126,
+      "count": 268,
+      "type": "VEC3"
+    },
+    {
+      "bufferView": 2,
+      "componentType": 5123,
+      "count": 768,
+      "type": "SCALAR"
+    },
+    {
+      "bufferView": 3,
+      "componentType": 5126,
+      "count": 182,
+      "type": "VEC3",
+      "min": [
+        -0.20000000298023224,
+        0.0,
+        -0.20000000298023224
+      ],
+      "max": [
+        0.20000000298023224,
+        0.5199999809265137,
+        0.20000000298023224
+      ]
+    },
+    {
+      "bufferView": 4,
+      "componentType": 5126,
+      "count": 182,
+      "type": "VEC3"
+    },
+    {
+      "bufferView": 5,
+      "componentType": 5123,
+      "count": 456,
+      "type": "SCALAR"
+    },
+    {
+      "bufferView": 6,
+      "componentType": 5126,
+      "count": 292,
+      "type": "VEC3",
+      "min": [
+        -0.125,
+        -0.10999999940395355,
+        -0.10999999940395355
+      ],
+      "max": [
+        0.125,
+        0.9900000095367432,
+        0.10999999940395355
+      ]
+    },
+    {
+      "bufferView": 7,
+      "componentType": 5126,
+      "count": 292,
+      "type": "VEC3"
+    },
+    {
+      "bufferView": 8,
+      "componentType": 5123,
+      "count": 804,
+      "type": "SCALAR"
+    },
+    {
+      "bufferView": 9,
+      "componentType": 5126,
+      "count": 158,
+      "type": "VEC3",
+      "min": [
+        -0.14000000059604645,
+        -0.07000000029802322,
+        -0.07000000029802322
+      ],
+      "max": [
+        0.14000000059604645,
+        0.75,
+        0.07000000029802322
+      ]
+    },
+    {
+      "bufferView": 10,
+      "componentType": 5126,
+      "count": 158,
+      "type": "VEC3"
+    },
+    {
+      "bufferView": 11,
+      "componentType": 5123,
+      "count": 420,
+      "type": "SCALAR"
+    },
+    {
+      "bufferView": 12,
+      "componentType": 5126,
+      "count": 158,
+      "type": "VEC3",
+      "min": [
+        -0.10999999940395355,
+        0.0,
+        -0.07999999821186066
+      ],
+      "max": [
+        0.10999999940395355,
+        0.13500000536441803,
+        0.07999999821186066
+      ]
+    },
+    {
+      "bufferView": 13,
+      "componentType": 5126,
+      "count": 158,
+      "type": "VEC3"
+    },
+    {
+      "bufferView": 14,
+      "componentType": 5123,
+      "count": 420,
+      "type": "SCALAR"
+    },
+    {
+      "bufferView": 15,
+      "componentType": 5126,
+      "count": 24,
+      "type": "VEC3",
+      "min": [
+        -0.012500000186264515,
+        -0.009999999776482582,
+        -0.03500000014901161
+      ],
+      "max": [
+        0.012500000186264515,
+        0.14000000059604645,
+        0.03500000014901161
+      ]
+    },
+    {
+      "bufferView": 16,
+      "componentType": 5126,
+      "count": 24,
+      "type": "VEC3"
+    },
+    {
+      "bufferView": 17,
+      "componentType": 5123,
+      "count": 36,
+      "type": "SCALAR"
+    }
+  ],
+  "bufferViews": [
+    {
+      "buffer": 0,
+      "byteOffset": 0,
+      "byteLength": 3216,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 3216,
+      "byteLength": 3216,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 6432,
+      "byteLength": 1536,
+      "target": 34963
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 7968,
+      "byteLength": 2184,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 10152,
+      "byteLength": 2184,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 12336,
+      "byteLength": 912,
+      "target": 34963
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 13248,
+      "byteLength": 3504,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 16752,
+      "byteLength": 3504,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 20256,
+      "byteLength": 1608,
+      "target": 34963
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 21864,
+      "byteLength": 1896,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 23760,
+      "byteLength": 1896,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 25656,
+      "byteLength": 840,
+      "target": 34963
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 26496,
+      "byteLength": 1896,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 28392,
+      "byteLength": 1896,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 30288,
+      "byteLength": 840,
+      "target": 34963
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 31128,
+      "byteLength": 288,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 31416,
+      "byteLength": 288,
+      "target": 34962
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 31704,
+      "byteLength": 72,
+      "target": 34963
+    }
+  ],
+  "buffers": [
+    {
+      "uri": "RobotArm.bin",
+      "byteLength": 31776
+    }
+  ]
+}
