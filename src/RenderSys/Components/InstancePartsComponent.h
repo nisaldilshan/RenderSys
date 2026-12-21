@@ -12,7 +12,7 @@ namespace RenderSys
 // The instance draws its source subtree through one slot entity per mesh, flattened under its root, so the nodes of
 // the subtree are not entities of the instance. This component keeps what it takes to pose them per instance all the
 // same: the subtree, the slot each mesh node writes into, and the instance's own local transforms for some of the
-// nodes (its posed parts). Changed through Scene::SetInstancePartTransform and Scene::ResetInstancePartTransform.
+// nodes (its posed parts). Changed through Scene::SetInstancePartTransform and Scene::ResetInstancePartTransform(s).
 class InstancePartsComponent
 {
 public:
@@ -32,6 +32,10 @@ public:
         : m_sourceRootNodeIndex(sourceRootNodeIndex)
     {}
 
+    uint32_t GetSourceRootNodeIndex() const { return m_sourceRootNodeIndex; }
+    const std::vector<Slot>& GetSlots() const { return m_slots; }
+    const std::vector<PartTransform>& GetPartTransforms() const { return m_partTransforms; }
+
     // The source node's local transform in this instance, or null when the instance uses the source's own
     const glm::mat4* FindPartTransform(uint32_t sourceNodeIndex) const
     {
@@ -40,6 +44,9 @@ public:
                 return &part.m_local;
         return nullptr;
     }
+
+private:
+    friend class Scene;
 
     uint32_t m_sourceRootNodeIndex;
     std::vector<Slot> m_slots;                   // in the depth-first order in which a walk of the subtree meets them

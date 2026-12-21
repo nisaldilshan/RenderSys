@@ -18,7 +18,6 @@
 #include <RenderSys/Components/TransformComponent.h>
 #include <RenderSys/Components/MeshComponent.h>
 #include <RenderSys/Components/TagAndIDComponents.h>
-#include <RenderSys/Components/InstancePartsComponent.h>
 #include <RenderSys/Scene/Scene.h>
 #include <RenderSys/Scene/SceneHierarchyPanel.h>
 #include <resources/Shaders/ShaderLighting.h>
@@ -395,14 +394,10 @@ private:
 	// Every part of every arm back to the model's pose, those posed in Properties included
 	void resetArmPoses()
 	{
+		m_animate = false;
 		m_animationTime = 0.0f;
 		for (const Arm& arm : m_arms)
-		{
-			// Copied: each reset removes an entry
-			const auto partTransforms = m_scene->m_Registry.get<RenderSys::InstancePartsComponent>(arm.m_root).m_partTransforms;
-			for (const auto& part : partTransforms)
-				m_scene->ResetInstancePartTransform(arm.m_root, part.m_sourceNodeIndex);
-		}
+			m_scene->ResetInstancePartTransforms(arm.m_root);
 	}
 
     std::unique_ptr<RenderSys::Renderer3D> m_renderer;

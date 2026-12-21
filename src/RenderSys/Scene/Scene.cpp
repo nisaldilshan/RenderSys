@@ -263,6 +263,15 @@ entt::entity Scene::AddCopyOfSubTree(const uint32_t copyIndex, const glm::mat4& 
 // InstancePartsComponent remembers which node each slot came from, so the nodes can still be posed per instance.
 entt::entity Scene::AddSubTree(const uint32_t index, const glm::mat4& placement, const uint32_t subTreeNodeIndex, uint32_t parent, const char* nameSuffix, AddMeshEntityFn addMeshEntity)
 {
+	const auto isParent = [parent](const uint32_t nodeIndex) { return nodeIndex == parent; };
+	assert(FindInSubTree(m_sceneGraph, m_instancedRootNodeIndex, isParent) != SceneGraph::NODE_INVALID &&
+	       "AddSubTree: parent must be under m_instancedRootNodeIndex");
+	if (FindInSubTree(m_sceneGraph, subTreeNodeIndex, isParent) != SceneGraph::NODE_INVALID)
+	{
+		assert(false && "AddSubTree: parent cannot be inside subTreeNodeIndex");
+		return entt::null;
+	}
+
 	const auto name = IndexedName(m_sceneGraph.GetNode(subTreeNodeIndex).GetName(), nameSuffix, index);
 	auto instanceRoot = CreateEntity(name);
 	const uint32_t instanceRootNodeIndex = m_sceneGraph.CreateNode(parent, instanceRoot, name);
@@ -372,6 +381,21 @@ bool Scene::ResetInstancePartTransform(const entt::entity instanceRoot, const ui
 
 	partTransforms.erase(existing);
 	MarkInstancePartsChanged(instanceRoot, *parts);
+	return true;
+}
+
+bool Scene::ResetInstancePartTransforms(const entt::entity instanceRoot)
+{
+	auto* parts = GetInstanceParts(instanceRoot);
+	if (!parts)
+	{
+		return false;
+	}
+	if (!parts->m_partTransforms.empty())
+	{
+		parts->m_partTransforms.clear();
+		MarkInstancePartsChanged(instanceRoot, *parts);
+	}
 	return true;
 }
 

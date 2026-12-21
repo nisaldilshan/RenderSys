@@ -487,13 +487,19 @@ void GLTFModel::loadAnimations()
                 animation->SetLastKeyFrameTime(sampler.m_Timestamps.back());
             }
         }
-        // Each node of the skeleton has channels that point to samplers
-        size_t numberOfChannels = gltfAnimation.channels.size();
-        animation->m_Channels.resize(numberOfChannels);
-        for (size_t channelIndex = 0; channelIndex < numberOfChannels; ++channelIndex)
+        // Each node of the skeleton has channels that point to samplers. Channels targeting non-joint nodes (e.g. a
+        // prop, camera, or missing target node) or unsupported paths (morph weights) are skipped so they do not
+        // default-insert joint 0 in m_GlobalNodeToJointIndex.
+        animation->m_Channels.reserve(gltfAnimation.channels.size());
+        for (const tinygltf::AnimationChannel& glTFChannel : gltfAnimation.channels)
         {
-            tinygltf::AnimationChannel glTFChannel = gltfAnimation.channels[channelIndex];
-            SkeletalAnimation::Channel &channel = animation->m_Channels[channelIndex];
+            if (g_Skeleton->m_GlobalNodeToJointIndex.find(glTFChannel.target_node) ==
+                g_Skeleton->m_GlobalNodeToJointIndex.end())
+            {
+                continue;
+            }
+
+            SkeletalAnimation::Channel channel{};
             channel.m_SamplerIndex = glTFChannel.sampler;
             channel.m_Node = glTFChannel.target_node;
             if (glTFChannel.target_path == "translation")
@@ -510,11 +516,14 @@ void GLTFModel::loadAnimations()
             }
             else
             {
-                assert(false);
-                //LOG_CORE_CRITICAL("path not supported");
+                continue;
             }
+            animation->m_Channels.push_back(channel);
         }
-        g_animations.push_back(animation);
+        if (!animation->m_Channels.empty())
+        {
+            g_animations.push_back(animation);
+        }
     }
 
     // testing begin

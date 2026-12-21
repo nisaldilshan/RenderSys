@@ -338,7 +338,7 @@ bool CheckPartTransforms(const std::filesystem::path& modelPath)
     ok &= CheckSlots(scene, instanceA, movedA, MeshMatrices(localsA), "instance 1 unchanged");
     ok &= CheckSlots(scene, copyC, placementC, MeshMatrices(localsC), "copy 1 unchanged");
 
-    // 6. Posing a part again replaces its transform, and resetting it gives back the source's.
+    // 6. Posing a part again replaces its transform, resetting one part or all parts gives back the source's.
     localsA[BODY] = Translate(0, -1, 0) * Scale(1.5f);
     ok &= Check(scene.SetInstancePartTransform(instanceA, body, localsA[BODY]), "Body of instance 1 posed again");
     scene.Update();
@@ -348,6 +348,34 @@ bool CheckPartTransforms(const std::filesystem::path& modelPath)
     scene.Update();
     ok &= CheckInstance(scene, instanceA, movedA, "instance 1 back in the model's pose");
     ok &= CheckSlots(scene, instanceB, placementB, MeshMatrices(localsB), "instance 2 still posed");
+    ok &= Check(!scene.ResetInstancePartTransforms(bodyEntity) &&
+                scene.ResetInstancePartTransforms(instanceB) && scene.ResetInstancePartTransforms(instanceB),
+                "all parts of instance 2 reset at once, twice, and non-root refused");
+    scene.Update();
+    ok &= CheckInstance(scene, instanceB, placementB, "instance 2 back in the model's pose");
+
+    // 7. An instance of a partial subtree (Body -> Arm) only accepts nodes inside that subtree, refusing ancestor
+    //    (Robot) and sibling (Lifter) nodes from the same model.
+    const glm::mat4 placementD = Translate(3, -1, 4);
+    const auto partialBody = scene.AddInstanceOfSubTree(2, placementD, body, scene.m_instancedRootNodeIndex);
+    const uint32_t arm = scene.FindInstancePart(partialBody, "Arm");
+    ok &= Check(arm != kInvalid &&
+                scene.FindInstancePart(partialBody, "Body") == body &&
+                scene.FindInstancePart(partialBody, "Robot") == kInvalid &&
+                scene.FindInstancePart(partialBody, "Lifter") == kInvalid,
+                "partial subtree finds only its own nodes");
+    ok &= Check(!scene.SetInstancePartTransform(partialBody, robot, Translate(1, 0, 0)) &&
+                !scene.SetInstancePartTransform(partialBody, lifter, Translate(1, 0, 0)) &&
+                !scene.ResetInstancePartTransform(partialBody, robot) &&
+                !scene.GetInstancePartTransform(partialBody, lifter).has_value(),
+                "partial subtree refuses ancestor and sibling nodes of the model");
+    const glm::mat4 posedArm = Translate(0, 2, 0) * Rotate(-45, {0, 0, 1});
+    ok &= Check(arm != kInvalid && scene.SetInstancePartTransform(partialBody, arm, posedArm),
+                "child part of partial subtree posed");
+    scene.Update();
+    ok &= CheckSlots(scene, partialBody, placementD, {model0[BODY], model0[BODY] * posedArm},
+                     "partial subtree slots after posing Arm");
+    ok &= CheckInstance(scene, instanceA, movedA, "instance 1 still in model pose");
     return ok;
 }
 

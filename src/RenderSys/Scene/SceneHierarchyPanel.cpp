@@ -12,6 +12,7 @@
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <iostream>
 
@@ -157,7 +158,7 @@ namespace RenderSys
             {
                 // Under its own ID: part IDs are source node indices, which could equal a child entity's ID
                 ImGui::PushID("Parts");
-                DrawInstancePartNodeRecursive(entity, parts->m_sourceRootNodeIndex);
+                DrawInstancePartNodeRecursive(entity, parts->GetSourceRootNodeIndex());
                 ImGui::PopID();
             }
 
@@ -165,8 +166,9 @@ namespace RenderSys
             for (auto child : children)
             {
                 auto& childNode = m_Context->GetSceneGraphTreeNode(child);
+                const auto& slots = parts ? parts->GetSlots() : std::vector<InstancePartsComponent::Slot>{};
                 const auto isSlot = [&](const InstancePartsComponent::Slot& slot) { return slot.m_entity == childNode.GetGameObject(); };
-                if (parts && std::any_of(parts->m_slots.begin(), parts->m_slots.end(), isSlot))
+                if (parts && std::any_of(slots.begin(), slots.end(), isSlot))
                     continue;
                 DrawEntityNodeRecursive(childNode);
             }
@@ -521,6 +523,85 @@ namespace RenderSys
 		// });
 	}
 
+    static void DecomposePartMatrix(const glm::mat4& matrix, glm::vec3& translation, glm::vec3& rotationDegrees, glm::vec3& scale)
+    {
+        const auto sanitizeVec3 = [](const glm::vec3& v, float fallback) {
+            return glm::vec3(
+                std::isfinite(v.x) ? v.x : fallback,
+                std::isfinite(v.y) ? v.y : fallback,
+                std::isfinite(v.z) ? v.z : fallback);
+        };
+
+        const glm::vec3 col0(matrix[0]);
+        const glm::vec3 col1(matrix[1]);
+        const glm::vec3 col2(matrix[2]);
+        const glm::vec3 colLengths(glm::length(col0), glm::length(col1), glm::length(col2));
+        constexpr float kMinAxisLength = 1e-6f;
+
+        if (std::abs(matrix[3][3]) > kMinAxisLength &&
+            colLengths.x > kMinAxisLength && colLengths.y > kMinAxisLength && colLengths.z > kMinAxisLength)
+        {
+            glm::quat rotation{1.0f, 0.0f, 0.0f, 0.0f};
+            glm::vec3 skew{0.0f};
+            glm::vec4 perspective{0.0f};
+            if (glm::decompose(matrix, scale, rotation, translation, skew, perspective))
+            {
+                const glm::vec3 euler = glm::degrees(glm::eulerAngles(rotation));
+                if (std::isfinite(euler.x) && std::isfinite(euler.y) && std::isfinite(euler.z) &&
+                    std::isfinite(scale.x) && std::isfinite(scale.y) && std::isfinite(scale.z) &&
+                    std::isfinite(translation.x) && std::isfinite(translation.y) && std::isfinite(translation.z))
+                {
+                    rotationDegrees = euler;
+                    return;
+                }
+            }
+        }
+
+        // Singular or zero-scaled axis: glm::decompose would divide by zero and yield NaNs.
+        translation = sanitizeVec3(glm::vec3(matrix[3]), 0.0f);
+        scale = sanitizeVec3(colLengths, 0.0f);
+        rotationDegrees = glm::vec3(0.0f);
+
+        // If only one scale axis collapsed to zero, reconstruct the orthonormal basis from the other two.
+        glm::mat3 basis(1.0f);
+        if (scale.x <= kMinAxisLength && scale.y > kMinAxisLength && scale.z > kMinAxisLength)
+        {
+            const glm::vec3 u1 = col1 / scale.y;
+            const glm::vec3 u0 = glm::cross(u1, col2 / scale.z);
+            if (glm::length(u0) > 1e-4f)
+            {
+                basis[0] = glm::normalize(u0);
+                basis[1] = u1;
+                basis[2] = glm::normalize(glm::cross(basis[0], basis[1]));
+                rotationDegrees = sanitizeVec3(glm::degrees(glm::eulerAngles(glm::quat_cast(basis))), 0.0f);
+            }
+        }
+        else if (scale.y <= kMinAxisLength && scale.x > kMinAxisLength && scale.z > kMinAxisLength)
+        {
+            const glm::vec3 u0 = col0 / scale.x;
+            const glm::vec3 u1 = glm::cross(col2 / scale.z, u0);
+            if (glm::length(u1) > 1e-4f)
+            {
+                basis[0] = u0;
+                basis[1] = glm::normalize(u1);
+                basis[2] = glm::normalize(glm::cross(basis[0], basis[1]));
+                rotationDegrees = sanitizeVec3(glm::degrees(glm::eulerAngles(glm::quat_cast(basis))), 0.0f);
+            }
+        }
+        else if (scale.z <= kMinAxisLength && scale.x > kMinAxisLength && scale.y > kMinAxisLength)
+        {
+            const glm::vec3 u0 = col0 / scale.x;
+            const glm::vec3 u2 = glm::cross(u0, col1 / scale.y);
+            if (glm::length(u2) > 1e-4f)
+            {
+                basis[0] = u0;
+                basis[2] = glm::normalize(u2);
+                basis[1] = glm::normalize(glm::cross(basis[2], basis[0]));
+                rotationDegrees = sanitizeVec3(glm::degrees(glm::eulerAngles(glm::quat_cast(basis))), 0.0f);
+            }
+        }
+    }
+
     // Edits the selected part's local transform for its instance only, with the same controls as a Transform component
     void SceneHierarchyPanel::DrawInstancePartProperties()
     {
@@ -535,7 +616,10 @@ namespace RenderSys
         auto& registry = m_Context->m_Registry;
         const auto& sourceNode = m_Context->GetSceneGraphTreeNode(sourceNodeIndex);
         ImGui::TextUnformatted(sourceNode.GetName().c_str());
-        ImGui::TextDisabled("Part of %s", registry.get<TagComponent>(instanceRoot).Tag.c_str());
+        if (const auto* tag = registry.try_get<TagComponent>(instanceRoot))
+        {
+            ImGui::TextDisabled("Part of %s", tag->Tag.c_str());
+        }
         if (const auto* mesh = registry.try_get<MeshComponent>(sourceNode.GetGameObject()))
         {
             ImGui::TextDisabled("Mesh: %s", mesh->m_Name.c_str());
@@ -543,11 +627,7 @@ namespace RenderSys
 
         if (!m_PartEdit.m_valid || m_PartEdit.m_local != *local)
         {
-            glm::quat rotation;
-            glm::vec3 skew;
-            glm::vec4 perspective;
-            glm::decompose(*local, m_PartEdit.m_scale, rotation, m_PartEdit.m_translation, skew, perspective);
-            m_PartEdit.m_rotationDegrees = glm::degrees(glm::eulerAngles(rotation));
+            DecomposePartMatrix(*local, m_PartEdit.m_translation, m_PartEdit.m_rotationDegrees, m_PartEdit.m_scale);
             m_PartEdit.m_local = *local;
             m_PartEdit.m_valid = true;
         }
@@ -572,12 +652,27 @@ namespace RenderSys
         DrawVec3Control("Position", translation, 0.0f, 80.0f);
         DrawVec3Control("Rotation", rotationDegrees, 0.0f, 80.0f);
         DrawVec3Control("Scale", scale, 1.0f, 80.0f);
-        if (translation != m_PartEdit.m_translation || rotationDegrees != m_PartEdit.m_rotationDegrees || scale != m_PartEdit.m_scale)
+        const bool translationChanged = translation != m_PartEdit.m_translation;
+        const bool rotationChanged = rotationDegrees != m_PartEdit.m_rotationDegrees;
+        const bool scaleChanged = scale != m_PartEdit.m_scale;
+        if (translationChanged || rotationChanged || scaleChanged)
         {
-            // Built like TransformComponent builds its matrix, from a quaternion of the Euler angles
-            const glm::mat4 edited = glm::translate(glm::mat4(1.0f), translation) *
-                                     glm::mat4_cast(glm::quat(glm::radians(rotationDegrees))) *
-                                     glm::scale(glm::mat4(1.0f), scale);
+            glm::mat4 edited;
+            const bool isAffine = m_PartEdit.m_local[0][3] == 0.0f && m_PartEdit.m_local[1][3] == 0.0f &&
+                                  m_PartEdit.m_local[2][3] == 0.0f && m_PartEdit.m_local[3][3] == 1.0f;
+            if (!rotationChanged && !scaleChanged && isAffine)
+            {
+                // Like TransformComponent::SetTranslation: keep the upper 3x3 (shear and exact 90-deg rotations) intact
+                edited = m_PartEdit.m_local;
+                edited[3] = glm::vec4(translation, 1.0f);
+            }
+            else
+            {
+                // Built like TransformComponent builds its matrix, from a quaternion of the Euler angles
+                edited = glm::translate(glm::mat4(1.0f), translation) *
+                         glm::mat4_cast(glm::quat(glm::radians(rotationDegrees))) *
+                         glm::scale(glm::mat4(1.0f), scale);
+            }
             m_Context->SetInstancePartTransform(instanceRoot, sourceNodeIndex, edited);
             m_PartEdit = {edited, translation, rotationDegrees, scale, true};
         }
@@ -586,8 +681,9 @@ namespace RenderSys
         ImGui::BeginDisabled(!posed);
         if (ImGui::Button("Reset to model pose"))
         {
-            // The fields follow next frame, when the part reports the source node's transform again
+            // Force a fresh read next frame even when the posed matrix numerically equals the model's matrix
             m_Context->ResetInstancePartTransform(instanceRoot, sourceNodeIndex);
+            m_PartEdit.m_valid = false;
         }
         ImGui::EndDisabled();
         ImGui::TreePop();

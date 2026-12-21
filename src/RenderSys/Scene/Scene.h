@@ -62,6 +62,9 @@ public:
 	bool SetInstancePartTransform(entt::entity instanceRoot, uint32_t sourceNodeIndex, const glm::mat4& local);
 	// Gives the node back the local transform it has in the source. Returns false like SetInstancePartTransform.
 	bool ResetInstancePartTransform(entt::entity instanceRoot, uint32_t sourceNodeIndex);
+	// Gives every part of the instance back the local transform it has in the source. Returns false if instanceRoot is
+	// not an instance root.
+	bool ResetInstancePartTransforms(entt::entity instanceRoot);
 	// The node's local transform in this instance: the one SetInstancePartTransform gave it, else the source node's.
 	// Empty if instanceRoot is not an instance root or the node is not one of its parts.
 	std::optional<glm::mat4> GetInstancePartTransform(entt::entity instanceRoot, uint32_t sourceNodeIndex);
