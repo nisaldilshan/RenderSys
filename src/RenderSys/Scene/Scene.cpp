@@ -266,12 +266,27 @@ void Scene::AddMeshInstanceOfEntity(const uint32_t instanceIndex, entt::entity& 
 		BindInstanceResource(meshComponent, CreateInstanceResource(instanceTag->GetInstanceBuffer()));
 	}
 
+	// Make room for this instance. If the buffer grew (here or via an earlier Reserve()), point the mesh's resources
+	// at the current GPU buffer.
+	const uint32_t slot = instanceTag->GetInstanceCount();
+	const auto instanceBuffer = instanceTag->GetInstanceBuffer();
+	if (!instanceBuffer->Reserve(slot + 1))
+		return; // over the device limit; Reserve has logged it
+	for (auto& resource : meshComponent.m_SubMeshResources)
+	{
+		if (resource && resource->GetBuffer(Resource::INSTANCE_BUFFER_INDEX) != instanceBuffer->GetBuffer())
+		{
+			resource->SetBuffer(Resource::INSTANCE_BUFFER_INDEX, instanceBuffer->GetBuffer()); // releases the old buffer
+			resource->Init(); // updates the existing descriptor set; Reserve has waited for the GPU
+		}
+	}
+
 	// The instance entity only owns a transform slot: the source entity draws every instance. It gets no MeshComponent,
 	// which would have no resources, so a render view without InstanceTagComponent cannot pick it up.
+	// The buffer is uploaded by Scene::Update once all transforms writing into it are final.
 	const auto name = IndexedName(meshComponent.m_Name, INSTANCE_NAME_SUFFIX, instanceIndex);
-	auto instanceEntity = CreateInstanceSlotEntity(name, parentNodeIndex, instanceTag->GetInstanceBuffer(), instanceIndex, modelMatrix);
+	auto instanceEntity = CreateInstanceSlotEntity(name, parentNodeIndex, instanceBuffer, slot, modelMatrix);
 	instanceTag->AddInstance(instanceEntity);
-	instanceTag->GetInstanceBuffer()->Update();
 }
 
 void Scene::AddCopyOfEntity(const uint32_t copyIndex, entt::entity &entity, const glm::mat4& modelMatrix, const uint32_t parentNodeIndex)

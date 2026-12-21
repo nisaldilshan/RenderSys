@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <array>
 #include <fstream>
 #include <Walnut/Application.h>
@@ -183,22 +184,22 @@ public:
 		constexpr float spacing = 12.0f; 
 		// The Woman's Armature node scales by 0.01, so 5 keeps her at 0.05 per model unit, the size the grid is spaced for.
 		constexpr float kModelScale = 5.0f;
-		int instanceId = 0;
+		const auto gridPlacement = [&](int i) {
+			const glm::vec3 position((i / N) * spacing, 0.0f, (i % N) * spacing);
+			return glm::scale(glm::translate(glm::mat4(1.0f), position), glm::vec3(kModelScale));
+		};
 
-		// Loop to create the NxN grid
-		for (int x = 0; x < N; ++x) {
-			for (int z = 0; z < N; ++z) {
-				glm::vec3 position(x * spacing, 0.0f, z * spacing);
-				m_scene->AddCopyOfSubTree(
-					instanceId, 
-					glm::scale(glm::translate(glm::mat4(1.0f), position), glm::vec3(kModelScale)), 
-					m_scene->m_rootNodeIndex, 
-					m_scene->m_instancedRootNodeIndex
-				);
-				
-				instanceId++;
-			}
-		}
+		// Two NxN grids at the same positions: one drawn through instancing (one draw per submesh), one through
+		// copies (one draw per copy per submesh). The toggle in Settings picks which one is drawn.
+		for (int i = 0; i < N * N; ++i)
+			m_scene->AddInstanceOfSubTree(i, gridPlacement(i), m_scene->m_rootNodeIndex, m_scene->m_instancedRootNodeIndex);
+		m_instancedDraws = drawableEntities(); // the source mesh entities, one per mesh
+
+		for (int i = 0; i < N * N; ++i)
+			m_scene->AddCopyOfSubTree(i, gridPlacement(i), m_scene->m_rootNodeIndex, m_scene->m_instancedRootNodeIndex);
+		for (auto entity : drawableEntities())
+			if (std::find(m_instancedDraws.begin(), m_instancedDraws.end(), entity) == m_instancedDraws.end())
+				m_copyDraws.push_back(entity); // one per copy per mesh
 
 		std::vector<RenderSys::BindGroupLayoutEntry> bindingLayoutEntries(2);
 		// The uniform buffer binding that we already had
@@ -263,14 +264,14 @@ public:
 			m_renderer->SetUniformBufferData(1, &m_lightingUniformData, 0);
 			m_renderer->BindResources();
 
-			auto view = m_scene->m_Registry.view<RenderSys::MeshComponent, 
-												RenderSys::TransformComponent, 
-												RenderSys::InstanceTagComponent>();
-			for (auto entity : view)
+			const auto& draws = m_drawInstanced ? m_instancedDraws : m_copyDraws;
+			m_drawCallCount = 0;
+			for (auto entity : draws)
 			{
-				const auto& meshComponent = view.get<RenderSys::MeshComponent>(entity);
-				const auto& instanceTagComponent = view.get<RenderSys::InstanceTagComponent>(entity);
+				const auto& meshComponent = m_scene->m_Registry.get<RenderSys::MeshComponent>(entity);
+				const auto& instanceTagComponent = m_scene->m_Registry.get<RenderSys::InstanceTagComponent>(entity);
 				m_renderer->RenderMesh(meshComponent, instanceTagComponent.GetInstanceCount());
+				m_drawCallCount += static_cast<uint32_t>(meshComponent.m_Mesh->subMeshes.size());
 			}
 
 			m_renderer->EndRenderPass();
@@ -285,6 +286,12 @@ public:
 		ImGui::Begin("Settings");
         ImGui::Text("Last render: %.3fms", m_lastRenderTime);
 		m_gpuTimingPanel.OnImGuiRender(*m_renderer);
+		if (ImGui::RadioButton("Instances", m_drawInstanced))
+			m_drawInstanced = true;
+		ImGui::SameLine();
+		if (ImGui::RadioButton("Copies", !m_drawInstanced))
+			m_drawInstanced = false;
+		ImGui::Text("Draw calls: %u", m_drawCallCount);
 		static ImVec4 newClearColorImgui = ImVec4(0.45f, 0.55f, 0.60f, 1.00f);
 		ImGui::ColorEdit3("Clear Color", (float*)&newClearColorImgui); 
 		glm::vec4 newClearColor = {newClearColorImgui.x, newClearColorImgui.y, newClearColorImgui.z, newClearColorImgui.w};
@@ -310,6 +317,18 @@ public:
 	}
 
 private:
+	// The entities the render loop draws: every mesh entity with an InstanceTagComponent
+	std::vector<entt::entity> drawableEntities() const
+	{
+		std::vector<entt::entity> entities;
+		auto view = m_scene->m_Registry.view<RenderSys::MeshComponent, 
+											RenderSys::TransformComponent, 
+											RenderSys::InstanceTagComponent>();
+		for (auto entity : view)
+			entities.push_back(entity);
+		return entities;
+	}
+
 	bool loadScene()
 	{
 		m_scene = std::make_shared<RenderSys::Scene>();
@@ -331,6 +350,10 @@ private:
     uint32_t m_viewportHeight = 0;
     float m_lastRenderTime = 0.0f;
 	glm::vec4 m_clearColor = glm::vec4(0.45f, 0.55f, 0.60f, 1.00f);
+	std::vector<entt::entity> m_instancedDraws; // source mesh entities, each drawing every instance of its mesh
+	std::vector<entt::entity> m_copyDraws;      // copy entities, each drawing one copy
+	bool m_drawInstanced = true;
+	uint32_t m_drawCallCount = 0;
 
 	MyUniforms m_myUniformData;
 	LightingProperties m_lightingUniformData = GetLighting();
