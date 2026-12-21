@@ -1,7 +1,7 @@
 #pragma once
 #include <RenderSys/Buffer.h>
-#include <resources/Shaders/ShaderResource.h>
 #include <atomic>
+#include <cstdint>
 namespace RenderSys
 {
 
@@ -14,7 +14,9 @@ struct InstanceData
 class InstanceBuffer
 {
 public:
-    explicit InstanceBuffer(uint32_t capacity = MAX_INSTANCE);
+    static constexpr uint32_t kDefaultCapacity = 64;
+
+    explicit InstanceBuffer(uint32_t capacity = kDefaultCapacity);
     ~InstanceBuffer();
 
     InstanceBuffer(const InstanceBuffer &) = delete;

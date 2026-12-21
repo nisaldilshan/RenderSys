@@ -147,6 +147,7 @@ target_sources(RenderSys3D
                 TYPE HEADERS 
                 BASE_DIRS ${CMAKE_CURRENT_LIST_DIR}/src
                 FILES   src/RenderSys/Renderer3D.h 
+                        src/RenderSys/Buffer.h
                         src/RenderSys/GpuTiming.h
                         src/RenderSys/RenderUtil.h 
                         src/RenderSys/Texture.h 

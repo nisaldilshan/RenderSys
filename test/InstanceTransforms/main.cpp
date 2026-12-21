@@ -198,6 +198,27 @@ bool CheckManyInstances(const std::filesystem::path& modelPath)
                kInstanceCount, resourceOk ? "yes" : "NO");
         ok &= countOk && capacityOk && matchingSlots == kInstanceCount && resourceOk;
     }
+
+    // 5. Direct Reserve() before adding an instance still updates the mesh's resource descriptor, and a non-sequential
+    //    instanceIndex label still packs into the next contiguous buffer slot (kInstanceCount).
+    for (auto meshEntity : meshEntities)
+        scene.m_Registry.get<RenderSys::InstanceTagComponent>(meshEntity).GetInstanceBuffer()->Reserve(512);
+    const glm::mat4 extraPlacement = Translate(500.0f, 0.0f, 0.0f);
+    const auto extraRoot = scene.AddInstanceOfSubTree(999, extraPlacement, modelNode, scene.m_instancedRootNodeIndex);
+    scene.Update();
+    ok &= CheckInstance(scene, extraRoot, extraPlacement, "pre-reserved instance with non-sequential index", false);
+    for (size_t m = 0; m < meshEntities.size(); m++)
+    {
+        const auto& meshComponent = scene.m_Registry.get<RenderSys::MeshComponent>(meshEntities[m]);
+        const auto& instanceTag = scene.m_Registry.get<RenderSys::InstanceTagComponent>(meshEntities[m]);
+        const auto instanceBuffer = instanceTag.GetInstanceBuffer();
+        bool resourceOk = !meshComponent.m_SubMeshResources.empty();
+        for (const auto& resource : meshComponent.m_SubMeshResources)
+            resourceOk &= resource && resource->GetBuffer(RenderSys::Resource::INSTANCE_BUFFER_INDEX) == instanceBuffer->GetBuffer();
+        const bool slotOk = Near(instanceBuffer->GetModelMatrix(kInstanceCount), extraPlacement * ExpectedMeshMatrices()[m]);
+        ok &= instanceTag.GetInstanceCount() == kInstanceCount + 1 && instanceBuffer->GetCapacity() == 512
+           && resourceOk && slotOk;
+    }
     return ok;
 }
 
