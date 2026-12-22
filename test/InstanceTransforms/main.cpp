@@ -5,8 +5,10 @@
 // Two cases target TransformComponent's storage: a rotated mesh under a non-uniformly scaled node, whose flattened
 // matrix has shear that translation, rotation and scale cannot hold, and rotations of exactly 90 deg about Y (a node
 // and an instance placement), where a round trip through Euler angles loses about 0.02 deg.
-// A second scene adds 200 instances, more than the 64 an instance buffer starts with, so every mesh's buffer grows
-// twice (64 -> 128 -> 256) and its descriptor must follow the new buffer.
+// A second scene poses parts of single instances and of a copy (the nodes of the model, posed per instance): each
+// part's meshes and those of the nodes below it must follow, while the instance's other meshes, other instances and
+// copies stay put. A third scene adds 200 instances, more than the 64 an instance buffer starts with, so every mesh's
+// buffer grows twice (64 -> 128 -> 256) and its descriptor must follow the new buffer.
 #include <RenderSys/Renderer3D.h>
 #include <RenderSys/Vulkan/VulkanContext.h>
 #include <RenderSys/Scene/Scene.h>
@@ -18,6 +20,7 @@
 #include <RenderSys/Resource.h>
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -69,17 +72,38 @@ glm::mat4 Rotate(float degrees, const glm::vec3& axis) { return glm::rotate(glm:
 glm::mat4 Scale(float s) { return glm::scale(glm::mat4(1.0f), glm::vec3(s)); }
 glm::mat4 Scale(float x, float y, float z) { return glm::scale(glm::mat4(1.0f), glm::vec3(x, y, z)); }
 
-// The mesh nodes' matrices in the model, in the order the instance's slots are created (depth first).
+// The local transform of each node of the model, by glTF node index. An instance can pose some of them.
+enum ModelNode { ROBOT, BODY, ARM, JOINT, WHEEL, LIFTER, FORK, NODE_COUNT };
+using NodeLocals = std::array<glm::mat4, NODE_COUNT>;
+NodeLocals ModelNodeLocals()
+{
+    NodeLocals local;
+    local[ROBOT] = Translate(1, 0, 0) * Rotate(60, {0, 1, 0});
+    local[BODY] = Translate(0, 0.5f, 0) * Scale(2);
+    local[ARM] = Translate(0, 1, 0) * Rotate(90, {0, 0, 1});
+    local[JOINT] = Translate(0, 0, 3) * Rotate(45, {1, 0, 0});
+    local[WHEEL] = Translate(0.2f, 0, 0) * Rotate(90, {0, 1, 0});
+    local[LIFTER] = Translate(0, 0, -2) * Scale(1, 3, 1);
+    local[FORK] = Translate(0.5f, 0, 0) * Rotate(45, {0, 0, 1});
+    return local;
+}
+
+// The mesh nodes' matrices relative to the placement, in the order the instance's slots are created (depth first).
+std::vector<glm::mat4> MeshMatrices(const NodeLocals& local)
+{
+    const glm::mat4 robot = local[ROBOT];
+    const glm::mat4 body = robot * local[BODY];
+    const glm::mat4 arm = body * local[ARM];
+    const glm::mat4 joint = robot * local[JOINT];
+    const glm::mat4 wheel = joint * local[WHEEL];
+    const glm::mat4 lifter = robot * local[LIFTER];
+    const glm::mat4 fork = lifter * local[FORK];
+    return {body, arm, wheel, fork};
+}
+
 std::vector<glm::mat4> ExpectedMeshMatrices()
 {
-    const glm::mat4 robot = Translate(1, 0, 0) * Rotate(60, {0, 1, 0});
-    const glm::mat4 body = robot * Translate(0, 0.5f, 0) * Scale(2);
-    const glm::mat4 arm = body * Translate(0, 1, 0) * Rotate(90, {0, 0, 1});
-    const glm::mat4 joint = robot * Translate(0, 0, 3) * Rotate(45, {1, 0, 0});
-    const glm::mat4 wheel = joint * Translate(0.2f, 0, 0) * Rotate(90, {0, 1, 0});
-    const glm::mat4 lifter = robot * Translate(0, 0, -2) * Scale(1, 3, 1);
-    const glm::mat4 fork = lifter * Translate(0.5f, 0, 0) * Rotate(45, {0, 0, 1});
-    return {body, arm, wheel, fork};
+    return MeshMatrices(ModelNodeLocals());
 }
 
 bool Near(const glm::mat4& a, const glm::mat4& b)
@@ -91,14 +115,13 @@ bool Near(const glm::mat4& a, const glm::mat4& b)
     return true;
 }
 
-// Compares the world matrix of every slot under the instance root with placement * the expected mesh matrices.
+// Compares the world matrix of every slot under the instance root with placement * expected, one matrix per mesh.
 // With verbose false, only mismatches are printed.
-bool CheckInstance(RenderSys::Scene& scene, entt::entity instanceRoot, const glm::mat4& placement, const char* label,
-                   bool verbose = true)
+bool CheckSlots(RenderSys::Scene& scene, entt::entity instanceRoot, const glm::mat4& placement,
+                const std::vector<glm::mat4>& expected, const char* label, bool verbose = true)
 {
     const uint32_t rootNode = scene.m_sceneGraph.GetTreeNodeIndex(instanceRoot);
     const std::vector<uint32_t> slots = scene.GetSceneGraphTreeNode(rootNode).GetChildren();
-    const std::vector<glm::mat4> expected = ExpectedMeshMatrices();
     bool ok = slots.size() == expected.size();
     if (verbose || !ok)
         printf("  %s: %zu slots, expected %zu\n", label, slots.size(), expected.size());
@@ -118,6 +141,13 @@ bool CheckInstance(RenderSys::Scene& scene, entt::entity instanceRoot, const glm
                        actual[0][r], actual[1][r], actual[2][r], actual[3][r], want[0][r], want[1][r], want[2][r], want[3][r]);
     }
     return ok;
+}
+
+// CheckSlots for an instance in the model's own pose
+bool CheckInstance(RenderSys::Scene& scene, entt::entity instanceRoot, const glm::mat4& placement, const char* label,
+                   bool verbose = true)
+{
+    return CheckSlots(scene, instanceRoot, placement, ExpectedMeshMatrices(), label, verbose);
 }
 
 // The mesh entities of the subtree, depth first: the same order as the slots under each instance root.
@@ -222,6 +252,133 @@ bool CheckManyInstances(const std::filesystem::path& modelPath)
     return ok;
 }
 
+bool Check(bool condition, const char* what)
+{
+    printf("  %s: %s\n", what, condition ? "ok" : "FAILED");
+    return condition;
+}
+
+// Poses parts of single instances and of a copy (Scene::SetInstancePartTransform). The meshes of a posed node and of
+// the nodes below it must follow, the instance's other meshes must stay put, and other instances, copies and the
+// source must not change, also after moving the instance root or resetting the part.
+bool CheckPartTransforms(const std::filesystem::path& modelPath)
+{
+    RenderSys::Scene scene;
+    RenderSys::Model model(scene);
+    if (!model.load(modelPath))
+        return false;
+    const uint32_t modelNode = scene.GetSceneGraphTreeNode(scene.m_rootNodeIndex).GetChildren().at(0);
+    constexpr uint32_t kInvalid = RenderSys::SceneGraph::NODE_INVALID;
+
+    const glm::mat4 placementA = Translate(10, 0, 0) * Rotate(90, {0, 1, 0});
+    const glm::mat4 placementB = Translate(0, 0, -5) * Rotate(30, {0, 1, 0}) * Scale(0.5f);
+    const glm::mat4 placementC = Translate(-4, 1, 2);
+    const auto instanceA = scene.AddInstanceOfSubTree(0, placementA, modelNode, scene.m_instancedRootNodeIndex);
+    const auto instanceB = scene.AddInstanceOfSubTree(1, placementB, modelNode, scene.m_instancedRootNodeIndex);
+    const auto copyC = scene.AddCopyOfSubTree(0, placementC, modelNode, scene.m_instancedRootNodeIndex);
+    scene.Update();
+
+    // 1. Parts are found by their name in the glTF file or in the scene graph, and every instance has the same ones.
+    const uint32_t robot = scene.FindInstancePart(instanceA, "Robot");
+    const uint32_t body = scene.FindInstancePart(instanceA, "Body");
+    const uint32_t joint = scene.FindInstancePart(instanceA, "Joint");
+    const uint32_t lifter = scene.FindInstancePart(instanceA, "Lifter");
+    const auto bodyEntity = body == kInvalid ? entt::null : scene.GetSceneGraphTreeNode(body).GetGameObject();
+    bool ok = Check(robot == modelNode && body != kInvalid && joint != kInvalid && lifter != kInvalid, "parts found by glTF name");
+    ok &= Check(lifter != kInvalid && scene.FindInstancePart(instanceA, scene.GetSceneGraphTreeNode(lifter).GetName()) == lifter,
+                "part found by scene graph name");
+    ok &= Check(scene.FindInstancePart(instanceB, "Lifter") == lifter && scene.FindInstancePart(copyC, "Lifter") == lifter,
+                "other instance and copy find the same part");
+    ok &= Check(scene.FindInstancePart(instanceA, "Missing") == kInvalid && scene.FindInstancePart(bodyEntity, "Body") == kInvalid,
+                "unknown name or entity that is not an instance root finds nothing");
+    if (!ok)
+        return false;
+
+    // 2. Calls on something that is not an instance root, or on a node that is not a part of it, change nothing.
+    const NodeLocals model0 = ModelNodeLocals();
+    ok &= Check(!scene.SetInstancePartTransform(bodyEntity, body, Translate(0, 9, 0)) &&
+                !scene.SetInstancePartTransform(instanceA, scene.m_instancedRootNodeIndex, Translate(0, 9, 0)) &&
+                !scene.ResetInstancePartTransform(instanceA, scene.m_instancedRootNodeIndex) &&
+                !scene.GetInstancePartTransform(instanceA, scene.m_instancedRootNodeIndex).has_value(),
+                "calls with an invalid instance root or part are refused");
+    const auto bodyBefore = scene.GetInstancePartTransform(instanceA, body);
+    ok &= Check(bodyBefore && Near(*bodyBefore, model0[BODY]), "an unposed part reports the source node's transform");
+
+    // 3. Body of instance A is a mesh node with a mesh below it (Arm), Lifter of copy C a node without a mesh with a
+    //    mesh below it (Fork). Both move with their part; Wheel and Fork of A, Body, Arm and Wheel of C stay put.
+    NodeLocals localsA = model0;
+    localsA[BODY] = Translate(0, 1.5f, 0.5f) * Rotate(30, {1, 0, 0}) * Scale(2);
+    NodeLocals localsC = model0;
+    localsC[LIFTER] = Translate(0, 0.7f, -2) * Rotate(20, {0, 1, 0}) * Scale(1, 3, 1);
+    ok &= Check(scene.SetInstancePartTransform(instanceA, body, localsA[BODY]) &&
+                scene.SetInstancePartTransform(copyC, lifter, localsC[LIFTER]), "parts posed");
+    scene.Update();
+    ok &= CheckSlots(scene, instanceA, placementA, MeshMatrices(localsA), "instance 1, Body posed");
+    ok &= CheckInstance(scene, instanceB, placementB, "instance 2 unchanged");
+    ok &= CheckSlots(scene, copyC, placementC, MeshMatrices(localsC), "copy 1, Lifter posed");
+    const auto bodyAfter = scene.GetInstancePartTransform(instanceA, body);
+    ok &= Check(bodyAfter && Near(*bodyAfter, localsA[BODY]), "a posed part reports its own transform");
+    ok &= Check(Near(scene.m_Registry.get<RenderSys::TransformComponent>(bodyEntity).GetMat4Local(), model0[BODY]),
+                "source node unchanged");
+
+    // 4. Moving the instance root afterwards keeps the part's pose.
+    const glm::mat4 movedA = Translate(0, 2, 0) * Rotate(90, {0, 1, 0});
+    scene.m_Registry.get<RenderSys::TransformComponent>(instanceA).SetTranslation({0, 2, 0});
+    scene.Update();
+    ok &= CheckSlots(scene, instanceA, movedA, MeshMatrices(localsA), "instance 1 moved, Body still posed");
+
+    // 5. Several parts of one instance in one update, the subtree root among them.
+    NodeLocals localsB = model0;
+    localsB[ROBOT] = Translate(1, 0.25f, 0) * Rotate(-45, {0, 1, 0});
+    localsB[JOINT] = Translate(0, 0.5f, 3) * Rotate(-30, {1, 0, 0});
+    ok &= Check(scene.SetInstancePartTransform(instanceB, robot, localsB[ROBOT]) &&
+                scene.SetInstancePartTransform(instanceB, joint, localsB[JOINT]), "root and Joint of instance 2 posed");
+    scene.Update();
+    ok &= CheckSlots(scene, instanceB, placementB, MeshMatrices(localsB), "instance 2, Robot and Joint posed");
+    ok &= CheckSlots(scene, instanceA, movedA, MeshMatrices(localsA), "instance 1 unchanged");
+    ok &= CheckSlots(scene, copyC, placementC, MeshMatrices(localsC), "copy 1 unchanged");
+
+    // 6. Posing a part again replaces its transform, resetting one part or all parts gives back the source's.
+    localsA[BODY] = Translate(0, -1, 0) * Scale(1.5f);
+    ok &= Check(scene.SetInstancePartTransform(instanceA, body, localsA[BODY]), "Body of instance 1 posed again");
+    scene.Update();
+    ok &= CheckSlots(scene, instanceA, movedA, MeshMatrices(localsA), "instance 1, Body posed again");
+    ok &= Check(scene.ResetInstancePartTransform(instanceA, body) && scene.ResetInstancePartTransform(instanceA, body),
+                "Body of instance 1 reset, twice");
+    scene.Update();
+    ok &= CheckInstance(scene, instanceA, movedA, "instance 1 back in the model's pose");
+    ok &= CheckSlots(scene, instanceB, placementB, MeshMatrices(localsB), "instance 2 still posed");
+    ok &= Check(!scene.ResetInstancePartTransforms(bodyEntity) &&
+                scene.ResetInstancePartTransforms(instanceB) && scene.ResetInstancePartTransforms(instanceB),
+                "all parts of instance 2 reset at once, twice, and non-root refused");
+    scene.Update();
+    ok &= CheckInstance(scene, instanceB, placementB, "instance 2 back in the model's pose");
+
+    // 7. An instance of a partial subtree (Body -> Arm) only accepts nodes inside that subtree, refusing ancestor
+    //    (Robot) and sibling (Lifter) nodes from the same model.
+    const glm::mat4 placementD = Translate(3, -1, 4);
+    const auto partialBody = scene.AddInstanceOfSubTree(2, placementD, body, scene.m_instancedRootNodeIndex);
+    const uint32_t arm = scene.FindInstancePart(partialBody, "Arm");
+    ok &= Check(arm != kInvalid &&
+                scene.FindInstancePart(partialBody, "Body") == body &&
+                scene.FindInstancePart(partialBody, "Robot") == kInvalid &&
+                scene.FindInstancePart(partialBody, "Lifter") == kInvalid,
+                "partial subtree finds only its own nodes");
+    ok &= Check(!scene.SetInstancePartTransform(partialBody, robot, Translate(1, 0, 0)) &&
+                !scene.SetInstancePartTransform(partialBody, lifter, Translate(1, 0, 0)) &&
+                !scene.ResetInstancePartTransform(partialBody, robot) &&
+                !scene.GetInstancePartTransform(partialBody, lifter).has_value(),
+                "partial subtree refuses ancestor and sibling nodes of the model");
+    const glm::mat4 posedArm = Translate(0, 2, 0) * Rotate(-45, {0, 0, 1});
+    ok &= Check(arm != kInvalid && scene.SetInstancePartTransform(partialBody, arm, posedArm),
+                "child part of partial subtree posed");
+    scene.Update();
+    ok &= CheckSlots(scene, partialBody, placementD, {model0[BODY], model0[BODY] * posedArm},
+                     "partial subtree slots after posing Arm");
+    ok &= CheckInstance(scene, instanceA, movedA, "instance 1 still in model pose");
+    return ok;
+}
+
 bool RunChecks(const std::filesystem::path& modelPath)
 {
     auto renderer = std::make_unique<RenderSys::Renderer3D>();
@@ -251,6 +408,9 @@ bool RunChecks(const std::filesystem::path& modelPath)
         ok &= CheckInstance(scene, instanceA, Translate(0, 2, 0) * Rotate(90, {0, 1, 0}), "instance 1 moved");
         ok &= CheckInstance(scene, instanceB, placementB, "instance 2 unchanged");
     }
+    printf("part transforms\n");
+    ok &= CheckPartTransforms(modelPath);
+    printf("many instances\n");
     ok &= CheckManyInstances(modelPath);
     renderer->Destroy();
     return ok;

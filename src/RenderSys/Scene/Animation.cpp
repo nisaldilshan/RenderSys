@@ -34,9 +34,13 @@ namespace RenderSys
         }
         for (auto &channel : m_Channels)
         {
+            const auto jointIt = skeleton.m_GlobalNodeToJointIndex.find(channel.m_Node);
+            if (jointIt == skeleton.m_GlobalNodeToJointIndex.end())
+            {
+                continue;
+            }
             auto &sampler = m_Samplers[channel.m_SamplerIndex];
-            int jointIndex = skeleton.m_GlobalNodeToJointIndex[channel.m_Node];
-            auto &joint = skeleton.m_Joints[jointIndex]; // the joint to be animated
+            auto &joint = skeleton.m_Joints[jointIt->second]; // the joint to be animated
 
             for (size_t i = 0; i < sampler.m_Timestamps.size() - 1; i++)
             {

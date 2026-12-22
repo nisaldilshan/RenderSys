@@ -12,6 +12,7 @@
 
 #include <RenderSys/Components/TransformComponent.h>
 #include <RenderSys/Components/MeshComponent.h>
+#include <RenderSys/Components/TagAndIDComponents.h>
 #include <RenderSys/Scene/Scene.h>
 #include <RenderSys/MaterialFeatures.h>
 #include "Skeleton.h"
@@ -379,6 +380,18 @@ void GLTFModel::loadSkeletons()
 
 void GLTFModel::loadAnimations()
 {
+    // SkeletalAnimation only drives the joints of a skin. Without one, an animation of plain nodes (such as wheels that
+    // turn) would index the empty skeleton, so it is skipped.
+    if (m_gltfModel->skins.empty())
+    {
+        if (!m_gltfModel->animations.empty())
+        {
+            std::cout << "GLTFModel: skipping " << m_gltfModel->animations.size()
+                      << " animation(s): only animations of a skin are supported" << std::endl;
+        }
+        return;
+    }
+
     size_t numberOfAnimations = m_gltfModel->animations.size();
     for (size_t animationIndex = 0; animationIndex < numberOfAnimations; ++animationIndex)
     {
@@ -474,13 +487,19 @@ void GLTFModel::loadAnimations()
                 animation->SetLastKeyFrameTime(sampler.m_Timestamps.back());
             }
         }
-        // Each node of the skeleton has channels that point to samplers
-        size_t numberOfChannels = gltfAnimation.channels.size();
-        animation->m_Channels.resize(numberOfChannels);
-        for (size_t channelIndex = 0; channelIndex < numberOfChannels; ++channelIndex)
+        // Each node of the skeleton has channels that point to samplers. Channels targeting non-joint nodes (e.g. a
+        // prop, camera, or missing target node) or unsupported paths (morph weights) are skipped so they do not
+        // default-insert joint 0 in m_GlobalNodeToJointIndex.
+        animation->m_Channels.reserve(gltfAnimation.channels.size());
+        for (const tinygltf::AnimationChannel& glTFChannel : gltfAnimation.channels)
         {
-            tinygltf::AnimationChannel glTFChannel = gltfAnimation.channels[channelIndex];
-            SkeletalAnimation::Channel &channel = animation->m_Channels[channelIndex];
+            if (g_Skeleton->m_GlobalNodeToJointIndex.find(glTFChannel.target_node) ==
+                g_Skeleton->m_GlobalNodeToJointIndex.end())
+            {
+                continue;
+            }
+
+            SkeletalAnimation::Channel channel{};
             channel.m_SamplerIndex = glTFChannel.sampler;
             channel.m_Node = glTFChannel.target_node;
             if (glTFChannel.target_path == "translation")
@@ -497,11 +516,14 @@ void GLTFModel::loadAnimations()
             }
             else
             {
-                assert(false);
-                //LOG_CORE_CRITICAL("path not supported");
+                continue;
             }
+            animation->m_Channels.push_back(channel);
         }
-        g_animations.push_back(animation);
+        if (!animation->m_Channels.empty())
+        {
+            g_animations.push_back(animation);
+        }
     }
 
     // testing begin
@@ -779,6 +801,10 @@ void GLTFModel::traverse(const uint32_t parent, uint32_t nodeIndex)
                                     node.name + "_" + std::to_string(nodeIndex);
     auto nodeEntity = m_sceneRef.CreateEntity(name);
     auto sceneNode = m_sceneRef.m_sceneGraph.CreateNode(parent, nodeEntity, name); 
+    if (!node.name.empty())
+    {
+        m_sceneRef.m_Registry.emplace<ModelNodeNameComponent>(nodeEntity, node.name);
+    }
 
     if (node.mesh > -1)
     {

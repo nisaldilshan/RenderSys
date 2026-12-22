@@ -173,6 +173,25 @@
             },
         },
         {
+            "name": "InstanceParts",
+            "type": "lldb",
+            "request": "launch",
+            "program": "${workspaceFolder}/build/Debug/example/3D/Advanced/5.InstanceParts/InstanceParts",
+            "args": [],
+            "stopOnEntry": false,
+            "cwd": "${workspaceFolder}/build/Debug/example/3D/Advanced/5.InstanceParts",
+            "envFile": "${workspaceFolder}/build/Debug/vk_layer_path.env",
+            "env": {
+                "DYLD_LIBRARY_PATH" : "${workspaceFolder}/build/Debug/example",
+            },
+            "windows": {
+                "program": "${workspaceFolder}/build/example/3D/Advanced/5.InstanceParts/Debug/InstanceParts.exe",
+                "cwd": "${workspaceFolder}/build/example/3D/Advanced/5.InstanceParts/Debug",
+                "envFile": "${workspaceFolder}/build/vk_layer_path.env",
+                "env": { "_NO_DEBUG_HEAP": "1" },
+            },
+        },
+        {
             "name": "RayMarching",
             "type": "lldb",
             "request": "launch",
