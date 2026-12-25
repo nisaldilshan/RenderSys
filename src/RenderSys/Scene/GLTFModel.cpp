@@ -2,6 +2,7 @@
 
 #include <cstring>
 #include <iostream>
+#include <numeric>
 
 // tinygltf decodes images with a private copy of stb_image, as Texture.cpp does
 #define STB_IMAGE_STATIC
@@ -17,6 +18,7 @@
 #include <RenderSys/MaterialFeatures.h>
 #include "Skeleton.h"
 #include "Animation.h"
+#include "MeshOptimizer.h"
 
 namespace RenderSys
 {
@@ -126,8 +128,10 @@ RenderSys::SubMesh GLTFModel::loadPrimitive(const tinygltf::Primitive &primitive
     const tinygltf::Accessor &posAccessor = m_gltfModel->accessors[primitive.attributes.find("POSITION")->second];
     const auto vertexCount = static_cast<uint32_t>(posAccessor.count);
     assert(vertexCount > 0);
-    const uint32_t vertexStart = modelData->vertices.size();
-    modelData->vertices.resize(vertexStart + vertexCount);
+    // Loaded and optimized on its own, then appended to the mesh. Attributes the primitive lacks stay zero, so
+    // vertices that differ in nothing else still weld.
+    std::vector<ModelVertex> vertices(vertexCount);
+    std::vector<uint32_t> indices;
 
     const tinygltf::BufferView &positionBufferView = m_gltfModel->bufferViews[posAccessor.bufferView];
     const auto* positionBuffer = reinterpret_cast<const float *>(&(m_gltfModel->buffers[positionBufferView.buffer].data[posAccessor.byteOffset + positionBufferView.byteOffset]));
@@ -136,7 +140,7 @@ RenderSys::SubMesh GLTFModel::loadPrimitive(const tinygltf::Primitive &primitive
 
     for (size_t v = 0; v < vertexCount; v++) 
     {
-        ModelVertex& vert = modelData->vertices[v + vertexStart];
+        ModelVertex& vert = vertices[v];
         vert.pos = glm::vec4(glm::make_vec3(&positionBuffer[v * posByteStride]), 1.0f);
     }
 
@@ -151,7 +155,7 @@ RenderSys::SubMesh GLTFModel::loadPrimitive(const tinygltf::Primitive &primitive
 
         for (size_t v = 0; v < vertexCount; v++)
         {
-            ModelVertex& vert = modelData->vertices[v + vertexStart];
+            ModelVertex& vert = vertices[v];
             vert.uv0 = readTexCoord(&bufferPos[v * byteStride], accessor.componentType);
         }
     }
@@ -165,7 +169,7 @@ RenderSys::SubMesh GLTFModel::loadPrimitive(const tinygltf::Primitive &primitive
 
         for (size_t v = 0; v < vertexCount; v++) 
         {
-            ModelVertex& vert = modelData->vertices[v + vertexStart];
+            ModelVertex& vert = vertices[v];
             vert.normal = glm::vec4(glm::make_vec3(&bufferPos[v * byteStride]), 1.0f);
         }
     }
@@ -180,26 +184,21 @@ RenderSys::SubMesh GLTFModel::loadPrimitive(const tinygltf::Primitive &primitive
 
         for (size_t v = 0; v < vertexCount; v++) 
         {
-            ModelVertex& vert = modelData->vertices[v + vertexStart];
+            ModelVertex& vert = vertices[v];
             vert.tangent = glm::make_vec4(&bufferPos[v * byteStride]);
         }
     }
 
     RenderSys::SubMesh prim;
-    prim.m_VertexCount = vertexCount;
     if (primitive.indices > -1)
     {
-        const uint32_t indexStart = modelData->indices.size();
-        prim.m_FirstIndex = indexCount + indexStart;
-        
         const tinygltf::Accessor &accessor = m_gltfModel->accessors[primitive.indices];
         const tinygltf::BufferView &bufferView = m_gltfModel->bufferViews[accessor.bufferView];
         const tinygltf::Buffer &buffer = m_gltfModel->buffers[bufferView.buffer];
 
         const auto currentIndexCount = static_cast<uint32_t>(accessor.count);
         assert(currentIndexCount > 0);
-        prim.m_IndexCount = currentIndexCount;
-        modelData->indices.resize(indexStart + currentIndexCount);
+        indices.resize(currentIndexCount);
 
         const void *dataPtr = &(buffer.data[accessor.byteOffset + bufferView.byteOffset]);
 
@@ -207,21 +206,21 @@ RenderSys::SubMesh GLTFModel::loadPrimitive(const tinygltf::Primitive &primitive
         case TINYGLTF_PARAMETER_TYPE_UNSIGNED_INT: {
             const uint32_t *buf = static_cast<const uint32_t*>(dataPtr);
             for (size_t index = 0; index < accessor.count; index++) {
-                modelData->indices[index + indexStart] = buf[index] + vertexStart;
+                indices[index] = buf[index];
             }
             break;
         }
         case TINYGLTF_PARAMETER_TYPE_UNSIGNED_SHORT: {
             const uint16_t *buf = static_cast<const uint16_t*>(dataPtr);
             for (size_t index = 0; index < accessor.count; index++) {
-                modelData->indices[index + indexStart] = buf[index] + vertexStart;
+                indices[index] = buf[index];
             }
             break;
         }
         case TINYGLTF_PARAMETER_TYPE_UNSIGNED_BYTE: {
             const uint8_t *buf = static_cast<const uint8_t*>(dataPtr);
             for (size_t index = 0; index < accessor.count; index++) {
-                modelData->indices[index + indexStart] = buf[index] + vertexStart;
+                indices[index] = buf[index];
             }
             break;
         }
@@ -230,6 +229,33 @@ RenderSys::SubMesh GLTFModel::loadPrimitive(const tinygltf::Primitive &primitive
             assert(false);
         }
     }
+    else
+    {
+        // Every primitive gets indices, because a mesh draws all of its primitives from one index buffer
+        indices.resize(vertexCount);
+        std::iota(indices.begin(), indices.end(), 0u);
+    }
+
+    // Skinned primitives stay as loaded: applyVertexSkinning pairs m_jointVec and m_weightVec with the vertices by index
+    const bool isSkinned = primitive.attributes.find("JOINTS_0") != primitive.attributes.end();
+    const bool isTriangleList = primitive.mode == TINYGLTF_MODE_TRIANGLES || primitive.mode == -1; // -1: not set, so triangles
+    if (isTriangleList && !isSkinned)
+    {
+        const bool isBlended = primitive.material > -1 && primitive.material < static_cast<int>(m_gltfModel->materials.size()) &&
+                               m_gltfModel->materials[primitive.material].alphaMode == "BLEND";
+        if (!OptimizeTriangleList(vertices, indices, isBlended))
+            std::cerr << "GLTFModel: a primitive's indices are not a valid triangle list, so it is not optimized" << std::endl;
+    }
+
+    const auto vertexStart = static_cast<uint32_t>(modelData->vertices.size());
+    const auto indexStart = static_cast<uint32_t>(modelData->indices.size());
+    prim.m_VertexCount = static_cast<uint32_t>(vertices.size());
+    prim.m_FirstIndex = indexCount + indexStart;
+    prim.m_IndexCount = static_cast<uint32_t>(indices.size());
+    modelData->vertices.insert(modelData->vertices.end(), vertices.begin(), vertices.end());
+    modelData->indices.reserve(indexStart + indices.size());
+    for (const uint32_t index : indices)
+        modelData->indices.push_back(index + vertexStart);
 
     prim.m_Material = createMaterial(primitive.material);
     return prim;

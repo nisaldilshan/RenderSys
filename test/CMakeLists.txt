@@ -10,3 +10,7 @@ add_executable(NormalTransform NormalTransform/main.cpp)
 target_link_libraries(NormalTransform PRIVATE RenderSys3D)
 target_compile_definitions(NormalTransform PRIVATE RESOURCE_DIR="${CMAKE_SOURCE_DIR}/src/resources")
 add_test(NAME NormalTransform COMMAND NormalTransform)
+
+add_executable(MeshOptimizer MeshOptimizer/main.cpp)
+target_link_libraries(MeshOptimizer PRIVATE RenderSys3D)
+add_test(NAME MeshOptimizer COMMAND MeshOptimizer)
