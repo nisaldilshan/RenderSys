@@ -40,6 +40,7 @@ class RenderSysConan(ConanFile):
             self.requires("walnut/2.2.0", transitive_headers=True)
         self.requires("tinyobjloader/2.0.0-rc10")
         self.requires("tinygltf/2.9.0")
+        self.requires("meshoptimizer/1.3")
         self.requires("shaderc/2023.6")
         self.requires("entt/3.14.0", transitive_headers=True)
         self.requires("glm/1.0.1", transitive_headers=True)
@@ -137,8 +138,8 @@ class RenderSysConan(ConanFile):
         self.cpp_info.components['Renderer3D'].set_property('cmake_target_name', 'RenderSys::Renderer3D')
         self.cpp_info.components['Renderer3D'].libs = ['RenderSys3D']
         self.cpp_info.components['Renderer3D'].requires = ['Common', 'tinyobjloader::tinyobjloader',
-                                                           'tinygltf::tinygltf', 'shaderc::shaderc',
-                                                           'entt::entt', 'glm::glm'] + backend_deps
+                                                           'tinygltf::tinygltf', 'meshoptimizer::meshoptimizer',
+                                                           'shaderc::shaderc', 'entt::entt', 'glm::glm'] + backend_deps
 
         # Component: Compute
         self.cpp_info.components['Compute'].set_property('cmake_target_name', 'RenderSys::Compute')

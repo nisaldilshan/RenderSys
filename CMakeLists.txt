@@ -12,6 +12,7 @@ endif()
 find_package(tinyobjloader REQUIRED)
 find_package(shaderc REQUIRED)
 find_package(TinyGLTF REQUIRED)
+find_package(meshoptimizer REQUIRED)
 find_package(EnTT REQUIRED)
 find_package(glm REQUIRED)
 include(FetchContent)
@@ -33,6 +34,7 @@ add_library (RenderSys3D STATIC
                 src/RenderSys/Resource.cpp
                 src/RenderSys/InstanceBuffer.cpp
                 src/RenderSys/Scene/GLTFModel.cpp
+                src/RenderSys/Scene/MeshOptimizer.cpp
                 src/RenderSys/Scene/Model.cpp
                 src/RenderSys/Scene/Scene.cpp
                 src/RenderSys/Scene/SceneGraph.cpp
@@ -177,7 +179,7 @@ target_sources(ComputeSys
                 FILES src/RenderSys/Compute.h src/RenderSys/Buffer.h)
 
 target_link_libraries(RenderSys2D PRIVATE tinyobjloader::tinyobjloader shaderc::shaderc)
-target_link_libraries(RenderSys3D PRIVATE tinyobjloader::tinyobjloader shaderc::shaderc TinyGLTF::TinyGLTF)
+target_link_libraries(RenderSys3D PRIVATE tinyobjloader::tinyobjloader shaderc::shaderc TinyGLTF::TinyGLTF meshoptimizer::meshoptimizer)
 target_link_libraries(RenderSys3D PUBLIC EnTT::EnTT)
 target_link_libraries(ComputeSys PRIVATE shaderc::shaderc)
 
