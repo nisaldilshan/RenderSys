@@ -402,9 +402,7 @@ void VulkanRenderer2D::CreateVertexBuffer(const void* bufferData, uint32_t buffe
     assert(m_vertexCount > 0);
     if (m_vertexInputLayout.m_vertexAttribDescs.size() == 0)
     {
-        m_vertexInputLayout.m_vertexBindingDescs.binding = 0;
-        m_vertexInputLayout.m_vertexBindingDescs.stride = bufferLayout.arrayStride;
-        m_vertexInputLayout.m_vertexBindingDescs.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
+        m_vertexInputLayout.m_vertexBindingDescs.push_back({0, static_cast<uint32_t>(bufferLayout.arrayStride), VK_VERTEX_INPUT_RATE_VERTEX});
         for (size_t i = 0; i < bufferLayout.attributeCount; i++)
         {
             RenderSys::VertexAttribute attrib = bufferLayout.attributes[i];

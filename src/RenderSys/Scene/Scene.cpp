@@ -9,6 +9,7 @@
 #include <RenderSys/Utils/threadpool.hpp>
 #include <resources/Shaders/ShaderResource.h>
 #include <algorithm>
+#include <cmath>
 #include <iostream>
 
 namespace RenderSys
@@ -27,17 +28,73 @@ std::string IndexedName(const std::string& baseName, const char* suffix, const u
 	return baseName + suffix + std::to_string(index + 1);
 }
 
-std::shared_ptr<Resource> CreateInstanceResource(const std::shared_ptr<InstanceBuffer>& instanceBuffer)
+// Points the resource at the current GPU buffers of instanceBuffer
+void SetInstanceBuffers(Resource& resource, const InstanceBuffer& instanceBuffer)
+{
+	resource.SetBuffer(Resource::BufferIndices::INSTANCE_BUFFER_INDEX, instanceBuffer.GetBuffer());
+	if (instanceBuffer.GetJointBuffer())
+	{
+		resource.SetBuffer(Resource::BufferIndices::SKELETAL_ANIMATION_BUFFER_INDEX, instanceBuffer.GetJointBuffer());
+	}
+	resource.Init();
+}
+
+std::shared_ptr<Resource> CreateInstanceResource(const InstanceBuffer& instanceBuffer)
 {
 	auto resource = std::make_shared<Resource>();
-	resource->SetBuffer(Resource::BufferIndices::INSTANCE_BUFFER_INDEX, instanceBuffer->GetBuffer());
-	resource->Init();
+	SetInstanceBuffers(*resource, instanceBuffer);
 	return resource;
+}
+
+// With room for joint matrices if the mesh entity has a skin
+std::shared_ptr<InstanceBuffer> CreateInstanceBuffer(const entt::registry& registry, const entt::entity meshEntity)
+{
+	const auto* skin = registry.try_get<SkinComponent>(meshEntity);
+	return std::make_shared<InstanceBuffer>(InstanceBuffer::kDefaultCapacity, skin ? skin->m_skin->GetJointCount() : 0);
 }
 
 void BindInstanceResource(MeshComponent& meshComponent, const std::shared_ptr<Resource>& resource)
 {
 	std::fill(meshComponent.m_SubMeshResources.begin(), meshComponent.m_SubMeshResources.end(), resource);
+}
+
+// Runs job(first, stride) once per worker, at most count times, and waits for all of them. Each job handles the items
+// first, first + stride, ... below count. Neighbouring items tend to cost about the same (e.g. copies of one model),
+// so interleaving them evens the workers out.
+template <typename Job>
+void RunInterleaved(vks::ThreadPool& threadPool, const size_t count, const Job& job)
+{
+	const size_t workerCount = std::min(threadPool.threads.size(), count);
+	for (size_t worker = 0; worker < workerCount; worker++)
+	{
+		threadPool.threads[worker]->addJob([&job, worker, workerCount]() { job(worker, workerCount); });
+	}
+	threadPool.wait();
+}
+
+// Moves the clip's time on. Returns whether that changes the pose.
+bool AdvancePlayback(const AnimationClip& clip, AnimationPlayback& playback, const float deltaTime)
+{
+	float time = playback.m_time + deltaTime * playback.m_speed;
+	if (clip.m_duration <= 0.0f)
+	{
+		time = 0.0f; // a single keyframe
+	}
+	else if (playback.m_loop)
+	{
+		time = std::fmod(time, clip.m_duration);
+		if (time < 0.0f)
+		{
+			time += clip.m_duration;
+		}
+	}
+	else
+	{
+		time = std::clamp(time, 0.0f, clip.m_duration);
+	}
+	const bool changed = time != playback.m_time;
+	playback.m_time = time;
+	return changed;
 }
 
 // Calls visit(nodeIndex, entity, modelMatrix) for every node of the subtree under nodeIndex, depth first with parents
@@ -132,10 +189,11 @@ void Scene::DestroyAllEntities()
 	m_instancesWithChangedParts.clear();
 }
 
-void Scene::Update()
+void Scene::Update(const float deltaTime)
 {
 	// Before the transform update, which carries the slot matrices this writes into the instance buffers
 	UpdateInstanceParts();
+	UpdateAnimators(deltaTime);
 
 	// Update the transform cache for the root node
 	UpdateTransformCacheParallel(m_instancedRootNodeIndex);
@@ -192,19 +250,14 @@ void Scene::UpdateTransformCacheParallel(uint32_t const rootNodeIndex)
 		return;
 	}
 
-	// Neighbouring siblings tend to be similar in size (e.g. copies of one model), so interleave them across workers.
-	for (size_t worker = 0; worker < workerCount; worker++)
+	RunInterleaved(*m_threadPool, frontier.size(), [&](const size_t first, const size_t stride)
 	{
-		m_threadPool->threads[worker]->addJob([this, &frontier, worker, workerCount]()
+		for (size_t index = first; index < frontier.size(); index += stride)
 		{
-			for (size_t index = worker; index < frontier.size(); index += workerCount)
-			{
-				const auto& pending = frontier[index];
-				UpdateTransformCache(pending.nodeIndex, pending.parentMat4, pending.parentDirtyFlag);
-			}
-		});
-	}
-	m_threadPool->wait();
+			const auto& pending = frontier[index];
+			UpdateTransformCache(pending.nodeIndex, pending.parentMat4, pending.parentDirtyFlag);
+		}
+	});
 }
 
 // Thread-safe for disjoint subtrees: the scene graph and registry are only read, and each node writes only its own
@@ -279,6 +332,7 @@ entt::entity Scene::AddSubTree(const uint32_t index, const glm::mat4& placement,
 
 	// Every mesh node of the subtree, children of mesh nodes included, gets a slot holding its accumulated matrix
 	InstancePartsComponent parts(subTreeNodeIndex);
+	AnimatorComponent animator;
 	auto addSlot = [&](const uint32_t nodeIndex, const entt::entity sourceEntity, const glm::mat4& modelMatrix)
 	{
 		if (!m_Registry.all_of<MeshComponent>(sourceEntity))
@@ -289,11 +343,144 @@ entt::entity Scene::AddSubTree(const uint32_t index, const glm::mat4& placement,
 		if (slot != entt::null)
 		{
 			parts.m_slots.push_back({nodeIndex, slot});
+			AddSkinnedSlot(animator, sourceEntity, slot);
 		}
 	};
 	VisitSubTree(m_sceneGraph, m_Registry, subTreeNodeIndex, glm::mat4(1.0f), nullptr, addSlot);
 	m_Registry.emplace<InstancePartsComponent>(instanceRoot, std::move(parts));
+	if (!animator.m_skeletons.empty())
+	{
+		m_Registry.emplace<AnimatorComponent>(instanceRoot, std::move(animator));
+	}
 	return instanceRoot;
+}
+
+// Has the animator write the joint matrices of slotEntity, if sourceEntity's mesh is skinned
+void Scene::AddSkinnedSlot(AnimatorComponent& animator, const entt::entity sourceEntity, const entt::entity slotEntity)
+{
+	const auto* skin = m_Registry.try_get<SkinComponent>(sourceEntity);
+	if (!skin)
+	{
+		return;
+	}
+
+	// Meshes of the same model share its skeleton, and so one pose
+	auto& skeletons = animator.m_skeletons;
+	auto animated = std::find_if(skeletons.begin(), skeletons.end(),
+		[&](const auto& other) { return other.m_skeleton == skin->m_skin->m_skeleton; });
+	if (animated == skeletons.end())
+	{
+		animated = skeletons.emplace(skeletons.end());
+		animated->m_skeleton = skin->m_skin->m_skeleton;
+	}
+	const auto& slot = m_Registry.get<TransformComponent>(slotEntity);
+	animated->m_slots.push_back({slot.GetInstanceBuffer(), slot.GetInstanceIndex(), skin->m_skin, skin->m_meshFromModel});
+}
+
+std::vector<std::string> Scene::GetAnimationNames(const entt::entity instanceRoot) const
+{
+	std::vector<std::string> names;
+	const auto* animator = m_Registry.valid(instanceRoot) ? m_Registry.try_get<AnimatorComponent>(instanceRoot) : nullptr;
+	if (animator)
+	{
+		for (const auto& animated : animator->m_skeletons)
+		{
+			for (const auto& clip : animated.m_skeleton->m_clips)
+			{
+				if (std::find(names.begin(), names.end(), clip.m_name) == names.end())
+				{
+					names.push_back(clip.m_name);
+				}
+			}
+		}
+	}
+	return names;
+}
+
+bool Scene::PlayAnimation(const entt::entity instanceRoot, const std::string& clipName, const AnimationPlayback& playback)
+{
+	auto* animator = m_Registry.valid(instanceRoot) ? m_Registry.try_get<AnimatorComponent>(instanceRoot) : nullptr;
+	bool found = false;
+	if (animator)
+	{
+		for (auto& animated : animator->m_skeletons)
+		{
+			if (const auto* clip = animated.m_skeleton->FindClip(clipName))
+			{
+				animated.m_clip = clip;
+				animated.m_playback = playback;
+				AdvancePlayback(*clip, animated.m_playback, 0.0f); // brings m_time into the clip
+				animated.m_poseOutdated = true;
+				found = true;
+			}
+		}
+	}
+	return found;
+}
+
+bool Scene::SetAnimationSpeed(const entt::entity instanceRoot, const float speed)
+{
+	auto* animator = m_Registry.valid(instanceRoot) ? m_Registry.try_get<AnimatorComponent>(instanceRoot) : nullptr;
+	bool found = false;
+	if (animator)
+	{
+		for (auto& animated : animator->m_skeletons)
+		{
+			if (animated.m_clip)
+			{
+				animated.m_playback.m_speed = speed;
+				found = true;
+			}
+		}
+	}
+	return found;
+}
+
+// Advances every animation and writes the joint matrices of the instances whose pose changed into their instance
+// buffers. Update() uploads those afterwards.
+void Scene::UpdateAnimators(const float deltaTime)
+{
+	std::vector<AnimatorComponent::AnimatedSkeleton*> outdated;
+	auto animatorView = m_Registry.view<AnimatorComponent>();
+	for (const auto entity : animatorView)
+	{
+		for (auto& animated : animatorView.get<AnimatorComponent>(entity).m_skeletons)
+		{
+			if (animated.m_clip && AdvancePlayback(*animated.m_clip, animated.m_playback, deltaTime))
+			{
+				animated.m_poseOutdated = true;
+			}
+			if (animated.m_poseOutdated)
+			{
+				outdated.push_back(&animated);
+			}
+		}
+	}
+
+	// Skeletons, skins and clips are only read, and every instance writes joint matrices of its own
+	RunInterleaved(*m_threadPool, outdated.size(), [&](const size_t first, const size_t stride)
+	{
+		std::vector<JointPose> pose;
+		std::vector<glm::mat4> modelMatrices;
+		for (size_t index = first; index < outdated.size(); index += stride)
+		{
+			auto& animated = *outdated[index];
+			animated.m_skeleton->GetRestPose(pose);
+			if (animated.m_clip)
+			{
+				animated.m_clip->Sample(animated.m_playback.m_time, pose);
+			}
+			animated.m_skeleton->GetModelMatrices(pose, modelMatrices);
+			for (const auto& slot : animated.m_slots)
+			{
+				if (glm::mat4* jointMatrices = slot.m_instanceBuffer->EditJointMatrices(slot.m_instanceIndex))
+				{
+					slot.m_skin->GetJointMatrices(modelMatrices, slot.m_meshFromModel, jointMatrices);
+				}
+			}
+			animated.m_poseOutdated = false;
+		}
+	});
 }
 
 InstancePartsComponent* Scene::GetInstanceParts(const entt::entity instanceRoot)
@@ -464,12 +651,12 @@ entt::entity Scene::AddMeshInstanceOfEntity(const uint32_t instanceIndex, const 
 	auto* instanceTag = m_Registry.try_get<InstanceTagComponent>(entity);
 	if (!instanceTag)
 	{
-		instanceTag = &m_Registry.emplace<InstanceTagComponent>(entity, std::make_shared<InstanceBuffer>());
-		BindInstanceResource(meshComponent, CreateInstanceResource(instanceTag->GetInstanceBuffer()));
+		instanceTag = &m_Registry.emplace<InstanceTagComponent>(entity, CreateInstanceBuffer(m_Registry, entity));
+		BindInstanceResource(meshComponent, CreateInstanceResource(*instanceTag->GetInstanceBuffer()));
 	}
 
 	// Make room for this instance. If the buffer grew (here or via an earlier Reserve()), point the mesh's resources
-	// at the current GPU buffer.
+	// at the current GPU buffers.
 	const uint32_t slot = instanceTag->GetInstanceCount();
 	const auto instanceBuffer = instanceTag->GetInstanceBuffer();
 	if (!instanceBuffer->Reserve(slot + 1))
@@ -478,8 +665,8 @@ entt::entity Scene::AddMeshInstanceOfEntity(const uint32_t instanceIndex, const 
 	{
 		if (resource && resource->GetBuffer(Resource::INSTANCE_BUFFER_INDEX) != instanceBuffer->GetBuffer())
 		{
-			resource->SetBuffer(Resource::INSTANCE_BUFFER_INDEX, instanceBuffer->GetBuffer()); // releases the old buffer
-			resource->Init(); // updates the existing descriptor set; Reserve has waited for the GPU
+			// Releases the old buffers and updates the existing descriptor set; Reserve has waited for the GPU
+			SetInstanceBuffers(*resource, *instanceBuffer);
 		}
 	}
 
@@ -501,8 +688,8 @@ entt::entity Scene::AddCopyOfEntity(const uint32_t copyIndex, const entt::entity
 	const uint32_t slot = copyGroup.m_copyCount % MAX_INSTANCE;
 	if (slot == 0)
 	{
-		auto instanceBuffer = std::make_shared<InstanceBuffer>();
-		copyGroup.m_blocks.push_back({instanceBuffer, CreateInstanceResource(instanceBuffer)});
+		auto instanceBuffer = CreateInstanceBuffer(m_Registry, entity);
+		copyGroup.m_blocks.push_back({instanceBuffer, CreateInstanceResource(*instanceBuffer)});
 	}
 	copyGroup.m_copyCount++;
 	const auto& block = copyGroup.m_blocks.back();

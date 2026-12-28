@@ -1,4 +1,5 @@
 #pragma once
+#include <cstdint>
 #include <vector>
 #include <memory>
 #include <glm/glm.hpp>
@@ -28,6 +29,13 @@ struct alignas(16) Vertex {
 };
 
 static_assert(sizeof(Vertex) % 16 == 0);
+
+// What binds a vertex of a skinned mesh to its joints. Kept apart from Vertex, so only skinned meshes carry it.
+struct SkinVertex
+{
+    glm::vec<4, uint16_t> joints; // indices into the mesh's Skin::m_joints
+    glm::vec4 weights;            // sum to 1
+};
 
 struct VertexBuffer
 {

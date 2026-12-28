@@ -67,10 +67,9 @@ void PbrRenderPipeline::CreatePipeline(VkRenderPass renderPass, const Vulkan::Ve
     VkPipelineVertexInputStateCreateInfo vertexInputInfo{};
     vertexInputInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
 
-    std::vector<VkVertexInputBindingDescription> vertexBindingDescs;
     std::vector<VkVertexInputAttributeDescription> vertexAttribDescs;
     assert(vertexInputLayout.m_vertexAttribDescs.size() > 0);
-    vertexBindingDescs.push_back(vertexInputLayout.m_vertexBindingDescs);
+    const std::vector<VkVertexInputBindingDescription>& vertexBindingDescs = vertexInputLayout.m_vertexBindingDescs;
     for (const auto &vertextAttribDesc : vertexInputLayout.m_vertexAttribDescs)
     {
         vertexAttribDescs.push_back(vertextAttribDesc);

@@ -1,4 +1,5 @@
 #pragma once
+#include <string>
 #include <vector>
 #include <iostream>
 #include <filesystem>
@@ -33,6 +34,9 @@ public:
     const std::vector<uint32_t>& GetCompiledShader() const;
     void SetIncludeDirectory(const std::string& dir);
     std::string GetIncludeDirectory() const;
+    // Defines a macro for the next Compile(), like -Dname on a compiler's command line
+    void AddMacroDefinition(const std::string& name) { m_macroDefinitions.push_back(name); }
+    const std::vector<std::string>& GetMacroDefinitions() const { return m_macroDefinitions; }
 
     ShaderType type;
     ShaderStage stage;
@@ -41,6 +45,7 @@ private:
     std::string m_shaderSrc;
     std::vector<uint32_t> m_compiledShader;
     std::string m_includeDir;
+    std::vector<std::string> m_macroDefinitions;
 };
 
 } // namespace RenderSys

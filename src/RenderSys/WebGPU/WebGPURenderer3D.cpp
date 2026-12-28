@@ -445,6 +445,10 @@ void WebGPURenderer3D::RenderIndexed()
     }
 }
 
+void WebGPURenderer3D::CreateSkinVertexBuffer(uint32_t vertexBufferID, const std::vector<RenderSys::SkinVertex>& skinVertices)
+{
+}
+
 void WebGPURenderer3D::RenderMesh(const RenderSys::MeshComponent &meshComponent, uint32_t instanceCount)
 {
 }

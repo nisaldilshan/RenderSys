@@ -1,58 +1,50 @@
 #pragma once
-#include <vector>
+
+#include <cstdint>
+#include <memory>
 #include <string>
-#include <map>
+#include <vector>
 #include <glm/ext.hpp>
+#include <RenderSys/Scene/Animation.h>
 
 namespace RenderSys
 {
-static constexpr int NO_PARENT = -1;
-static constexpr int ROOT_JOINT = 0;
 
-struct ShaderData
-{
-    std::vector<glm::mat4> m_FinalJointsMatrices;
-};
-
-struct Joint
-{
-    std::string m_Name;
-    glm::mat4 m_InverseBindMatrix; // a.k.a undeformed inverse node matrix
-
-    // deformed / animated
-    // to be applied to the node matrix a.k.a bind matrix in the world coordinate system,
-    // controlled by an animation or a single pose (they come out of gltf animation samplers)
-    glm::vec3 m_DeformedNodeTranslation{0.0f};                            // T
-    glm::quat m_DeformedNodeRotation = glm::quat(1.0f, 0.0f, 0.0f, 0.0f); // R
-    glm::vec3 m_DeformedNodeScale{1.0f};   
-
-    glm::mat4 GetDeformedBindMatrix()
-    {
-        // apply scale, rotation, and translation IN THAT ORDER (read from right to the left)
-        // to the original undefomed bind matrix
-        // dynamically called once per frame
-        return glm::translate(glm::mat4(1.0f), m_DeformedNodeTranslation) * // T
-                glm::mat4(m_DeformedNodeRotation) *                          // R
-                glm::scale(glm::mat4(1.0f), m_DeformedNodeScale);            // S
-    }
-
-    // parents and children for the tree hierachy
-    int m_ParentJoint;
-    std::vector<int> m_Children;
-};
-
+// The joints of a model, shared by all its skins, and the clips that animate them. Every node above a joint in the
+// model is a joint here too, even if no skin uses it: its transform moves the joints below it, and clips may animate
+// it. Does not change once it is loaded. The poses are kept per instance (AnimatorComponent).
 struct Skeleton
 {
-    void Traverse();
-    void Traverse(Joint const &joint, uint32_t indent = 0);
-    void Update();
-    void UpdateJoint(int16_t jointIndex); // signed because -1 maybe used for invalid joint
+    static constexpr int32_t NO_PARENT = -1;
 
-    bool m_IsAnimated = true;
-    std::string m_Name;
-    std::vector<Joint> m_Joints;
-    std::map<int, int> m_GlobalNodeToJointIndex;
-    ShaderData m_ShaderData;
+    struct Joint
+    {
+        std::string m_name;
+        int32_t m_parent = NO_PARENT; // index into m_joints
+        JointPose m_restPose;         // the node's own transform in the model file
+    };
+
+    std::vector<Joint> m_joints; // parents before their children
+    std::vector<AnimationClip> m_clips;
+
+    const AnimationClip* FindClip(const std::string& name) const; // null if there is none
+    void GetRestPose(std::vector<JointPose>& pose) const;
+    // The matrix from each joint's space to the model's, for a pose with one entry per joint
+    void GetModelMatrices(const std::vector<JointPose>& pose, std::vector<glm::mat4>& modelMatrices) const;
+};
+
+// Which joints a skinned mesh's vertices are bound to. The mesh's vertex attributes index m_joints.
+struct Skin
+{
+    std::shared_ptr<const Skeleton> m_skeleton;
+    std::vector<uint32_t> m_joints;               // indices into m_skeleton->m_joints
+    std::vector<glm::mat4> m_inverseBindMatrices; // one per entry of m_joints: from the mesh's space to the joint's, as bound
+
+    uint32_t GetJointCount() const { return static_cast<uint32_t>(m_joints.size()); }
+    // Writes GetJointCount() matrices, which move the mesh's vertices from their bind pose to the posed joints.
+    // modelMatrices comes from Skeleton::GetModelMatrices. meshFromModel is the inverse of the mesh node's matrix in
+    // the model: the result is relative to that node, so the node's matrix applies to skinned meshes as to any other.
+    void GetJointMatrices(const std::vector<glm::mat4>& modelMatrices, const glm::mat4& meshFromModel, glm::mat4* jointMatrices) const;
 };
 
 } // namespace RenderSys

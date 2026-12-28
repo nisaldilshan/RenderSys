@@ -66,6 +66,14 @@ public:
 				vertexShader.stage = RenderSys::ShaderStage::Vertex;
 				vertexShader.SetIncludeDirectory(std::string(RESOURCE_DIR) + "/Shaders");
 				m_renderer->SetShader(vertexShader);
+
+				// The same shader for meshes with a skin, which follow the pose of their instance
+				RenderSys::Shader skinnedVertexShader("Skinned-Vertex", std::string(content.data(), content.size()));
+				skinnedVertexShader.type = RenderSys::ShaderType::SPIRV;
+				skinnedVertexShader.stage = RenderSys::ShaderStage::Vertex;
+				skinnedVertexShader.SetIncludeDirectory(std::string(RESOURCE_DIR) + "/Shaders");
+				skinnedVertexShader.AddMacroDefinition("SKINNED");
+				m_renderer->SetShader(skinnedVertexShader);
 			}
 
 			{
@@ -109,6 +117,10 @@ public:
 		m_cameraController = std::make_unique<RenderSys::EditorCameraController>(30.0f, 0.01f, 500.0f, RenderSys::Handedness::Right);
 		auto cameraEntity = m_scene->AddCamera(m_cameraController->GetCamera());
 		m_cameraController->SetCameraEntity(cameraEntity, m_scene->m_Registry);
+		// Down the length of the atrium, with the Woman in the middle of the view
+		auto& cameraTransform = m_scene->m_Registry.get<RenderSys::TransformComponent>(cameraEntity);
+		cameraTransform.SetTranslation(glm::vec3(-45.0f, 15.0f, 0.0f));
+		cameraTransform.SetRotation(glm::vec3(0.0f, glm::radians(90.0f), 0.0f));
 
 		std::vector<RenderSys::VertexAttribute> vertexAttribs(5);
 
@@ -148,17 +160,28 @@ public:
 		{
 			auto& meshComponent = view.get<RenderSys::MeshComponent>(entity);
 			auto vertexBuffer = meshComponent.m_Mesh->m_meshData->getVertexBufferForRenderer();
-			if (vertexBuffer.size() == 5718) // woman model
-				m_models[1].applyVertexSkinningOnCPU(vertexBuffer);
 			assert(vertexBuffer.size() > 0);
 			const auto vertexBufID = m_renderer->SetVertexBufferData(vertexBuffer, vertexBufferLayout);
 			meshComponent.m_Mesh->vertexBufferID = vertexBufID;
 			assert(meshComponent.m_Mesh->m_meshData->indices.size() > 0);
 			m_renderer->SetIndexBufferData(vertexBufID, meshComponent.m_Mesh->m_meshData->indices);
+			const auto skinVertices = meshComponent.m_Mesh->m_meshData->getSkinVerticesForRenderer();
+			if (!skinVertices.empty())
+				m_renderer->SetSkinVertexData(vertexBufID, skinVertices);
 		}
 		
+		// The root node's children are the models' top nodes in load order: Sponza and the Woman.
+		const std::vector<uint32_t> modelNodes = m_scene->GetSceneGraphTreeNode(m_scene->m_rootNodeIndex).GetChildren();
+		assert(modelNodes.size() == 2);
 		// Sponza's own node scale is 0.008, so 6.25 keeps it at the size the camera is set up for (0.05 per model unit).
-		m_scene->AddInstanceOfSubTree(0, glm::scale(glm::mat4(1.0f), glm::vec3(6.25f)), m_scene->m_rootNodeIndex, m_scene->m_instancedRootNodeIndex);
+		const glm::mat4 modelScale = glm::scale(glm::mat4(1.0f), glm::vec3(6.25f));
+		m_scene->AddInstanceOfSubTree(0, modelScale, modelNodes[0], m_scene->m_instancedRootNodeIndex);
+		// The Woman faces +z in her file; turn her to face the camera, far enough from it to fit in the view.
+		const glm::mat4 womanPlacement = glm::translate(glm::mat4(1.0f), glm::vec3(15.0f, 0.0f, 0.0f)) *
+										 glm::rotate(glm::mat4(1.0f), glm::radians(-90.0f), glm::vec3(0.0f, 1.0f, 0.0f)) * modelScale;
+		m_woman = m_scene->AddInstanceOfSubTree(0, womanPlacement, modelNodes[1], m_scene->m_instancedRootNodeIndex);
+		m_clipNames = m_scene->GetAnimationNames(m_woman);
+		playClip(0);
 
 		std::vector<RenderSys::BindGroupLayoutEntry> bindingLayoutEntries(2);
 		// The uniform buffer binding that we already had
@@ -209,7 +232,7 @@ public:
 		if (m_renderer)
 		{
 			m_cameraController->OnUpdate(RenderSys::GetCameraInputFromWalnut());
-			m_scene->Update();
+			m_scene->Update(ts); // moves the animation on
 
 			m_renderer->BeginFrame();
 			m_renderer->BeginRenderPass();
@@ -255,6 +278,8 @@ public:
 			m_clearColor = newClearColor;
 			m_renderer->SetClearColor(m_clearColor);
 		}
+		if (ImGui::CollapsingHeader("Animation", ImGuiTreeNodeFlags_DefaultOpen))
+			animationSettingsUI();
 		if (ImGui::CollapsingHeader("Lighting", ImGuiTreeNodeFlags_DefaultOpen))
 			m_lightRig.OnImGuiRender();
 		ImGui::End();
@@ -273,6 +298,32 @@ public:
 	}
 
 private:
+	void playClip(size_t clipIndex)
+	{
+		m_clipIndex = clipIndex;
+		RenderSys::AnimationPlayback playback;
+		playback.m_speed = m_paused ? 0.0f : m_animationSpeed;
+		m_scene->PlayAnimation(m_woman, m_clipNames.at(clipIndex), playback);
+	}
+
+	void animationSettingsUI()
+	{
+		if (ImGui::BeginCombo("Clip", m_clipNames[m_clipIndex].c_str()))
+		{
+			for (size_t i = 0; i < m_clipNames.size(); ++i)
+			{
+				if (ImGui::Selectable(m_clipNames[i].c_str(), i == m_clipIndex))
+					playClip(i);
+			}
+			ImGui::EndCombo();
+		}
+		bool speedChanged = ImGui::Checkbox("Pause", &m_paused);
+		ImGui::SameLine();
+		speedChanged |= ImGui::SliderFloat("Speed", &m_animationSpeed, -2.0f, 2.0f, "%.2fx");
+		if (speedChanged)
+			m_scene->SetAnimationSpeed(m_woman, m_paused ? 0.0f : m_animationSpeed);
+	}
+
 	bool loadScene()
 	{
 		m_scene = std::make_shared<RenderSys::Scene>();
@@ -310,6 +361,11 @@ private:
 	std::unique_ptr<RenderSys::EditorCameraController> m_cameraController;
 	std::shared_ptr<RenderSys::Scene> m_scene;
 	std::vector<RenderSys::Model> m_models;
+	entt::entity m_woman = entt::null; // her instance root
+	std::vector<std::string> m_clipNames;
+	size_t m_clipIndex = 0;
+	float m_animationSpeed = 1.0f;
+	bool m_paused = false;
 	std::unique_ptr<RenderSys::SceneHierarchyPanel> m_sceneHierarchyPanel;
 };
 

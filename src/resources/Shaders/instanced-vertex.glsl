@@ -2,6 +2,7 @@
 
 #include "ShaderResource.h"
 #include "normal-transform.glsl"
+#include "instance-transform.glsl"
 
 layout(set = 0, binding = 0) uniform UniformBufferObject {
     mat4 projectionMatrix;
@@ -9,16 +10,6 @@ layout(set = 0, binding = 0) uniform UniformBufferObject {
     vec3 cameraWorldPosition;
     float time;
 } ubo;
-
-struct InstanceData
-{
-    mat4 m_ModelMatrix;
-};
-
-layout(set = 2, binding = 0) readonly buffer InstanceBuffer
-{
-    InstanceData m_InstanceData[];
-} uboInstanced;
 
 layout (location = 0) in vec3 aPos;
 layout (location = 1) in vec3 in_normal;
@@ -33,7 +24,7 @@ layout (location = 3) out vec4 out_tangent;
 
 void main() 
 {
-    mat4 modelMatrix = uboInstanced.m_InstanceData[gl_InstanceIndex].m_ModelMatrix;
+    mat4 modelMatrix = instanceModelMatrix();
 
     vec4 worldPosition = modelMatrix * vec4(aPos, 1.0);
     gl_Position = ubo.projectionMatrix * ubo.viewMatrix * worldPosition;

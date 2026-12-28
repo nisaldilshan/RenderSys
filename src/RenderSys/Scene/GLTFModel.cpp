@@ -1,7 +1,12 @@
 #include "GLTFModel.h"
 
+#include <algorithm>
 #include <cstring>
 #include <iostream>
+#include <limits>
+
+#define GLM_ENABLE_EXPERIMENTAL
+#include <glm/gtx/matrix_decompose.hpp>
 
 // tinygltf decodes images with a private copy of stb_image, as Texture.cpp does
 #define STB_IMAGE_STATIC
@@ -13,10 +18,9 @@
 #include <RenderSys/Components/TransformComponent.h>
 #include <RenderSys/Components/MeshComponent.h>
 #include <RenderSys/Components/TagAndIDComponents.h>
+#include <RenderSys/Components/AnimationComponents.h>
 #include <RenderSys/Scene/Scene.h>
 #include <RenderSys/MaterialFeatures.h>
-#include "Skeleton.h"
-#include "Animation.h"
 
 namespace RenderSys
 {
@@ -120,7 +124,7 @@ static glm::vec2 readTexCoord(const unsigned char* element, int componentType)
     return glm::vec2(0.0f);
 }
 
-RenderSys::SubMesh GLTFModel::loadPrimitive(const tinygltf::Primitive &primitive, std::shared_ptr<MeshData> modelData, const uint32_t indexCount)
+RenderSys::SubMesh GLTFModel::loadPrimitive(const tinygltf::Primitive &primitive, std::shared_ptr<MeshData> modelData, const uint32_t indexCount, const Skin* skin)
 {
     assert(primitive.attributes.find("POSITION") != primitive.attributes.end()); // position is mandatory
     const tinygltf::Accessor &posAccessor = m_gltfModel->accessors[primitive.attributes.find("POSITION")->second];
@@ -185,6 +189,11 @@ RenderSys::SubMesh GLTFModel::loadPrimitive(const tinygltf::Primitive &primitive
         }
     }
 
+    if (skin)
+    {
+        loadSkinAttributes(primitive, *skin, *modelData, vertexStart);
+    }
+
     RenderSys::SubMesh prim;
     prim.m_VertexCount = vertexCount;
     if (primitive.indices > -1)
@@ -235,154 +244,201 @@ RenderSys::SubMesh GLTFModel::loadPrimitive(const tinygltf::Primitive &primitive
     return prim;
 }
 
-void GLTFModel::loadMesh(const tinygltf::Mesh& gltfMesh, entt::entity& nodeEntity)
+void GLTFModel::loadMesh(const tinygltf::Mesh& gltfMesh, entt::entity& nodeEntity, const Skin* skin)
 {
     const std::string meshName = gltfMesh.name.empty() ? "Mesh" : gltfMesh.name;
     auto mesh = std::make_shared<Mesh>(std::make_shared<MeshData>());
+    mesh->m_meshData->m_isSkinned = skin != nullptr;
     uint32_t localIndexCount = 0;
     for (const auto &gltfPrimitive : gltfMesh.primitives)
     {
-        mesh->subMeshes.push_back(loadPrimitive(gltfPrimitive, mesh->m_meshData, localIndexCount));
+        mesh->subMeshes.push_back(loadPrimitive(gltfPrimitive, mesh->m_meshData, localIndexCount, skin));
     }
     m_sceneRef.m_Registry.emplace<MeshComponent>(nodeEntity, meshName, mesh);
 }
 
-void GLTFModel::loadJointData()
+// The transform of the node relative to its parent
+static JointPose readNodePose(const tinygltf::Node& node)
 {
-    if(m_gltfModel->meshes.at(0).primitives.at(0).attributes.find("JOINTS_0") == m_gltfModel->meshes.at(0).primitives.at(0).attributes.end())
+    JointPose pose;
+    if (node.matrix.size() == 16)
     {
+        // glTF requires that a node's matrix can be decomposed, so there is no skew or perspective to lose
+        const glm::mat4 matrix = glm::make_mat4x4(node.matrix.data());
+        glm::vec3 skew;
+        glm::vec4 perspective;
+        glm::decompose(matrix, pose.m_scale, pose.m_rotation, pose.m_translation, skew, perspective);
+        return pose;
+    }
+    if (node.translation.size() == 3)
+        pose.m_translation = glm::make_vec3(node.translation.data());
+    if (node.rotation.size() == 4)
+        pose.m_rotation = glm::normalize(glm::quat(node.rotation[3], node.rotation[0], node.rotation[1], node.rotation[2]));
+    if (node.scale.size() == 3)
+        pose.m_scale = glm::make_vec3(node.scale.data());
+    return pose;
+}
+
+// One component of an accessor as a float. Normalized integers become the fraction they stand for (glTF 2.0, animations).
+static float readComponent(const unsigned char* component, int componentType, bool normalized)
+{
+    const auto read = [component](auto value) // memcpy, since a byte stride need not keep components aligned
+    {
+        std::memcpy(&value, component, sizeof(value));
+        return value;
+    };
+    switch (componentType) {
+    case TINYGLTF_COMPONENT_TYPE_FLOAT:
+        return read(float{});
+    case TINYGLTF_COMPONENT_TYPE_BYTE:
+        return normalized ? std::max(read(int8_t{}) / 127.0f, -1.0f) : read(int8_t{});
+    case TINYGLTF_COMPONENT_TYPE_UNSIGNED_BYTE:
+        return normalized ? read(uint8_t{}) / 255.0f : read(uint8_t{});
+    case TINYGLTF_COMPONENT_TYPE_SHORT:
+        return normalized ? std::max(read(int16_t{}) / 32767.0f, -1.0f) : read(int16_t{});
+    case TINYGLTF_COMPONENT_TYPE_UNSIGNED_SHORT:
+        return normalized ? read(uint16_t{}) / 65535.0f : read(uint16_t{});
+    }
+
+    std::cerr << "Unknown component type for readComponent: " << componentType << std::endl;
+    return 0.0f;
+}
+
+std::vector<float> GLTFModel::readAccessor(int accessorIndex) const
+{
+    const tinygltf::Accessor& accessor = m_gltfModel->accessors.at(accessorIndex);
+    const size_t componentCount = tinygltf::GetNumComponentsInType(accessor.type);
+    std::vector<float> values(accessor.count * componentCount, 0.0f);
+    if (accessor.sparse.isSparse)
+        std::cerr << "GLTFModel: accessor " << accessorIndex << " is sparse; its sparse values are ignored" << std::endl;
+    if (accessor.bufferView < 0)
+        return values; // all zeros (glTF 2.0, accessors)
+
+    const tinygltf::BufferView& bufferView = m_gltfModel->bufferViews.at(accessor.bufferView);
+    const unsigned char* data = m_gltfModel->buffers.at(bufferView.buffer).data.data() + bufferView.byteOffset + accessor.byteOffset;
+    const size_t byteStride = accessor.ByteStride(bufferView);
+    const size_t componentSize = tinygltf::GetComponentSizeInBytes(accessor.componentType);
+    for (size_t element = 0; element < accessor.count; element++)
+        for (size_t c = 0; c < componentCount; c++)
+            values[element * componentCount + c] =
+                readComponent(data + element * byteStride + c * componentSize, accessor.componentType, accessor.normalized);
+    return values;
+}
+
+glm::mat4 GLTFModel::getNodeMatrixInModel(int nodeIndex) const
+{
+    glm::mat4 matrix(1.0f);
+    for (int node = nodeIndex; node != -1; node = m_nodeParents[node])
+        matrix = readNodePose(m_gltfModel->nodes[node]).ToMatrix() * matrix;
+    return matrix;
+}
+
+void GLTFModel::loadSkins()
+{
+    const auto& nodes = m_gltfModel->nodes;
+    m_nodeParents.assign(nodes.size(), -1);
+    m_nodeToJoint.assign(nodes.size(), -1);
+    for (size_t node = 0; node < nodes.size(); node++)
+        for (const int child : nodes[node].children)
+            m_nodeParents[child] = static_cast<int>(node);
+
+    if (m_gltfModel->skins.empty())
         return;
-    }
-    // Joints
+
+    // The skeleton's joints: the joints of every skin, and every node above them, since those move the joints too
+    std::vector<bool> isJoint(nodes.size(), false);
+    for (const auto& gltfSkin : m_gltfModel->skins)
+        for (const int joint : gltfSkin.joints)
+            for (int node = joint; node != -1 && !isJoint[node]; node = m_nodeParents[node])
+                isJoint[node] = true;
+
+    // Depth first from the top nodes, so a joint's parent comes before it
+    m_skeleton = std::make_shared<Skeleton>();
+    std::vector<int> pending;
+    for (size_t node = 0; node < nodes.size(); node++)
+        if (isJoint[node] && m_nodeParents[node] == -1)
+            pending.push_back(static_cast<int>(node));
+    while (!pending.empty())
     {
-        int jointsAccessor = m_gltfModel->meshes.at(0).primitives.at(0).attributes.at("JOINTS_0");
-        const tinygltf::Accessor &accessor = m_gltfModel->accessors.at(jointsAccessor);
-        const tinygltf::BufferView &bufferView = m_gltfModel->bufferViews.at(accessor.bufferView);
-        const tinygltf::Buffer &buffer = m_gltfModel->buffers.at(bufferView.buffer);
-
-        assert(accessor.count > 0);
-        m_jointVec.resize(accessor.count);
-        std::memcpy(m_jointVec.data(), &buffer.data.at(0) + bufferView.byteOffset, bufferView.byteLength);
+        const int node = pending.back();
+        pending.pop_back();
+        const int parent = m_nodeParents[node];
+        m_nodeToJoint[node] = static_cast<int>(m_skeleton->m_joints.size());
+        m_skeleton->m_joints.push_back({nodes[node].name, parent == -1 ? Skeleton::NO_PARENT : m_nodeToJoint[parent], readNodePose(nodes[node])});
+        for (const int child : nodes[node].children)
+            if (isJoint[child])
+                pending.push_back(child);
     }
 
-    m_nodeToJoint.resize(m_gltfModel->nodes.size());
-    const tinygltf::Skin &skin = m_gltfModel->skins.at(0);
-    for (int i = 0; i < skin.joints.size(); ++i) {
-        int destinationNode = skin.joints.at(i);
-        m_nodeToJoint.at(destinationNode) = i;
-    }
-
-    // Weights
+    for (const auto& gltfSkin : m_gltfModel->skins)
     {
-        int weightAccessor = m_gltfModel->meshes.at(0).primitives.at(0).attributes.at("WEIGHTS_0");
-        const tinygltf::Accessor &accessor = m_gltfModel->accessors.at(weightAccessor);
-        const tinygltf::BufferView &bufferView = m_gltfModel->bufferViews.at(accessor.bufferView);
-        const tinygltf::Buffer &buffer = m_gltfModel->buffers.at(bufferView.buffer);
-
-        assert(accessor.count > 0);
-        m_weightVec.resize(accessor.count);
-        std::memcpy(m_weightVec.data(), &buffer.data.at(0) + bufferView.byteOffset, bufferView.byteLength);
-    }
-}
-
-void GLTFModel::loadInverseBindMatrices()
-{
-    if (m_gltfModel->skins.size() == 0)
-    {
-        return;
-    }
-
-    const tinygltf::Skin &skin = m_gltfModel->skins.at(0);
-
-    int invBindMatAccessor = skin.inverseBindMatrices;
-    const tinygltf::Accessor &accessor = m_gltfModel->accessors.at(invBindMatAccessor);
-    const tinygltf::BufferView &bufferView = m_gltfModel->bufferViews.at(accessor.bufferView);
-    const tinygltf::Buffer &buffer = m_gltfModel->buffers.at(bufferView.buffer);
-
-    m_inverseBindMatrices.resize(skin.joints.size());
-    std::memcpy(m_inverseBindMatrices.data(), &buffer.data.at(0) + bufferView.byteOffset, bufferView.byteLength);
-}
-
-auto g_Skeleton = std::make_shared<Skeleton>();
-std::vector<std::shared_ptr<SkeletalAnimation>> g_animations;
-void GLTFModel::loadjointMatrices()
-{
-    // traverse through the graph again and compute JointMatrices
-    // if(m_inverseBindMatrices.size() > 0 && m_nodeToJoint.size() > 0)
-    // {
-    //     m_jointMatrices.resize(m_inverseBindMatrices.size());
-    //     for (auto &rootNode : rootNodes)
-    //         rootNode->calculateJointMatrices(m_inverseBindMatrices, m_nodeToJoint, m_jointMatrices, m_registryRef);
-    // }
-
-    g_Skeleton->Update();
-
-}
-
-// recursive function via global gltf nodes (which have children)
-// tree structure links (local) skeleton joints
-void LoadJoint(int globalGltfNodeIndex, int parentJoint, std::unique_ptr<tinygltf::Model>& gltfModel)
-{
-    int currentJoint = g_Skeleton->m_GlobalNodeToJointIndex[globalGltfNodeIndex];
-    g_Skeleton->m_Joints[currentJoint].m_ParentJoint = parentJoint;
-
-    // process children (if any)
-    size_t numberOfChildren = gltfModel->nodes[globalGltfNodeIndex].children.size();
-    if (numberOfChildren > 0)
-    {
-        g_Skeleton->m_Joints[currentJoint].m_Children.resize(numberOfChildren);
-        for (size_t childIndex = 0; childIndex < numberOfChildren; ++childIndex)
+        auto skin = std::make_shared<Skin>();
+        skin->m_skeleton = m_skeleton;
+        for (const int joint : gltfSkin.joints)
+            skin->m_joints.push_back(static_cast<uint32_t>(m_nodeToJoint[joint]));
+        // Without inverse bind matrices the mesh was bound with every joint at the origin (glTF 2.0, skins)
+        skin->m_inverseBindMatrices.assign(gltfSkin.joints.size(), glm::mat4(1.0f));
+        if (gltfSkin.inverseBindMatrices > -1)
         {
-            uint32_t globalGltfNodeIndexForChild = gltfModel->nodes[globalGltfNodeIndex].children[childIndex];
-            g_Skeleton->m_Joints[currentJoint].m_Children[childIndex] = g_Skeleton->m_GlobalNodeToJointIndex[globalGltfNodeIndexForChild];
-            LoadJoint(globalGltfNodeIndexForChild, currentJoint, gltfModel);
+            const std::vector<float> matrices = readAccessor(gltfSkin.inverseBindMatrices);
+            const size_t matrixCount = std::min(matrices.size() / 16, gltfSkin.joints.size());
+            for (size_t i = 0; i < matrixCount; i++)
+                skin->m_inverseBindMatrices[i] = glm::make_mat4(&matrices[16 * i]);
         }
+        m_skins.push_back(skin);
     }
 }
 
-void GLTFModel::loadSkeletons()
+// Reads the joints and weights that bind the primitive's vertices to the skin, into the vertices from vertexStart on
+void GLTFModel::loadSkinAttributes(const tinygltf::Primitive& primitive, const Skin& skin, MeshData& meshData, size_t vertexStart) const
 {
-    size_t numberOfSkeletons = m_gltfModel->skins.size();
-    if (!numberOfSkeletons)
+    const size_t vertexCount = meshData.vertices.size() - vertexStart;
+    const auto jointsAttribute = primitive.attributes.find("JOINTS_0");
+    const auto weightsAttribute = primitive.attributes.find("WEIGHTS_0");
+    std::vector<float> joints, weights;
+    if (jointsAttribute != primitive.attributes.end() && weightsAttribute != primitive.attributes.end())
     {
-        return;
+        joints = readAccessor(jointsAttribute->second);
+        weights = readAccessor(weightsAttribute->second);
     }
-    assert(numberOfSkeletons == 1);
-
-    const tinygltf::Skin& glTFSkin = m_gltfModel->skins[0];
-    assert(glTFSkin.inverseBindMatrices != -1);
-
-    // set up number of joints
-    size_t numberOfJoints = glTFSkin.joints.size();
-    // resize the joints vector of the skeleton object (to be filled)
-    g_Skeleton->m_Joints.resize(numberOfJoints);
-    g_Skeleton->m_ShaderData.m_FinalJointsMatrices.resize(numberOfJoints);
-
-    // set up name of skeleton
-    g_Skeleton->m_Name = glTFSkin.name;
-
-    // loop over all joints from gltf model and fill the skeleton with joints
-    for (size_t jointIndex = 0; jointIndex < numberOfJoints; ++jointIndex)
+    if (joints.size() != 4 * vertexCount || weights.size() != 4 * vertexCount)
     {
-        int globalGltfNodeIndex = glTFSkin.joints[jointIndex];
-        auto& joint = g_Skeleton->m_Joints[jointIndex]; // just a reference for easier code
-        joint.m_InverseBindMatrix = m_inverseBindMatrices[jointIndex];
-        joint.m_Name = m_gltfModel->nodes[globalGltfNodeIndex].name;
-
-        // set up map "global node" to "joint index"
-        g_Skeleton->m_GlobalNodeToJointIndex[globalGltfNodeIndex] = jointIndex;
+        std::cerr << "GLTFModel: a skinned primitive has no usable JOINTS_0 and WEIGHTS_0, so it follows the skin's first joint" << std::endl;
+        joints.assign(4 * vertexCount, 0.0f);
+        weights.assign(4 * vertexCount, 0.0f);
     }
+    if (primitive.attributes.find("JOINTS_1") != primitive.attributes.end())
+        std::cout << "GLTFModel: only the first four joints of each vertex are used" << std::endl;
 
-    int rootJoint = glTFSkin.joints[0]; // the here always works but the gltf field skins.skeleton can be ignored
-
-    LoadJoint(rootJoint, NO_PARENT, m_gltfModel); // recursive function to fill the skeleton with joints and their children
+    size_t invalidJoints = 0;
+    for (size_t v = 0; v < vertexCount; v++)
+    {
+        ModelVertex& vert = meshData.vertices[vertexStart + v];
+        vert.joint0 = glm::uvec4(glm::make_vec4(&joints[4 * v]));
+        vert.weight0 = glm::make_vec4(&weights[4 * v]);
+        for (int i = 0; i < 4; i++)
+        {
+            if (vert.joint0[i] >= skin.GetJointCount())
+            {
+                // The shader would read past this instance's joint matrices
+                invalidJoints += vert.weight0[i] != 0.0f;
+                vert.joint0[i] = 0;
+                vert.weight0[i] = 0.0f;
+            }
+        }
+        // Rounded weights, or ones that JOINTS_1 shares, do not add up to 1, which would scale the vertex
+        const float weightSum = vert.weight0.x + vert.weight0.y + vert.weight0.z + vert.weight0.w;
+        vert.weight0 = weightSum > 0.0f ? vert.weight0 / weightSum : glm::vec4(1.0f, 0.0f, 0.0f, 0.0f);
+    }
+    if (invalidJoints > 0)
+        std::cerr << "GLTFModel: ignored " << invalidJoints << " vertex weights for joints the skin does not have" << std::endl;
 }
 
 void GLTFModel::loadAnimations()
 {
-    // SkeletalAnimation only drives the joints of a skin. Without one, an animation of plain nodes (such as wheels that
-    // turn) would index the empty skeleton, so it is skipped.
-    if (m_gltfModel->skins.empty())
+    // Clips only drive the joints of a skeleton. Without a skin, an animation of plain nodes (such as wheels that turn)
+    // is skipped.
+    if (!m_skeleton)
     {
         if (!m_gltfModel->animations.empty())
         {
@@ -392,169 +448,71 @@ void GLTFModel::loadAnimations()
         return;
     }
 
-    size_t numberOfAnimations = m_gltfModel->animations.size();
-    for (size_t animationIndex = 0; animationIndex < numberOfAnimations; ++animationIndex)
+    for (size_t animationIndex = 0; animationIndex < m_gltfModel->animations.size(); ++animationIndex)
     {
-        auto &gltfAnimation = m_gltfModel->animations[animationIndex];
-        std::string name = gltfAnimation.name;
-        //LOG_CORE_INFO("name of animation: {0}", name);
-        std::shared_ptr<SkeletalAnimation> animation = std::make_shared<SkeletalAnimation>(name);
+        const tinygltf::Animation& gltfAnimation = m_gltfModel->animations[animationIndex];
+        AnimationClip clip;
+        clip.m_name = gltfAnimation.name.empty() ? "Animation_" + std::to_string(animationIndex) : gltfAnimation.name;
 
-        // Samplers
-        size_t numberOfSamplers = gltfAnimation.samplers.size();
-        animation->m_Samplers.resize(numberOfSamplers);
-        for (size_t samplerIndex = 0; samplerIndex < numberOfSamplers; ++samplerIndex)
+        float startTime = std::numeric_limits<float>::max();
+        float endTime = std::numeric_limits<float>::lowest();
+        for (const tinygltf::AnimationChannel& gltfChannel : gltfAnimation.channels)
         {
-            tinygltf::AnimationSampler glTFSampler = gltfAnimation.samplers[samplerIndex];
-            auto &sampler = animation->m_Samplers[samplerIndex];
-
-            sampler.m_Interpolation = SkeletalAnimation::InterpolationMethod::LINEAR;
-            if (glTFSampler.interpolation == "STEP")
-            {
-                sampler.m_Interpolation = SkeletalAnimation::InterpolationMethod::STEP;
-            }
-            else if (glTFSampler.interpolation == "CUBICSPLINE")
-            {
-                sampler.m_Interpolation = SkeletalAnimation::InterpolationMethod::CUBICSPLINE;
-            }
-
-            // get timestamp
-            {
-                uint32_t count = 0;
-                const float *timestampBuffer;
-                auto componentType =
-                    LoadAccessor<float>(m_gltfModel->accessors[glTFSampler.input], timestampBuffer, &count);
-
-#define GL_FLOAT 0x1406          // 5126
-                if (componentType == GL_FLOAT)
-                {
-                    sampler.m_Timestamps.resize(count);
-                    for (size_t index = 0; index < count; ++index)
-                    {
-                        sampler.m_Timestamps[index] = timestampBuffer[index];
-                    }
-                }
-                else
-                {
-                    //CORE_ASSERT(false, "GltfBuilder::LoadSkeletonsGltf: cannot handle timestamp format");
-                }
-            }
-
-            // Read sampler keyframe output translate/rotate/scale values
-            {
-                uint32_t count = 0;
-                int type;
-                const uint32_t *buffer;
-                LoadAccessor<uint32_t>(m_gltfModel->accessors[glTFSampler.output], buffer, &count, &type);
-
-                switch (type)
-                {
-                case TINYGLTF_TYPE_VEC3:
-                {
-                    const glm::vec3 *outputBuffer = reinterpret_cast<const glm::vec3 *>(buffer);
-                    sampler.m_TRSoutputValuesToBeInterpolated.resize(count);
-                    for (size_t index = 0; index < count; index++)
-                    {
-                        sampler.m_TRSoutputValuesToBeInterpolated[index] = glm::vec4(outputBuffer[index], 0.0f);
-                    }
-                    break;
-                }
-                case TINYGLTF_TYPE_VEC4:
-                {
-                    const glm::vec4 *outputBuffer = reinterpret_cast<const glm::vec4 *>(buffer);
-                    sampler.m_TRSoutputValuesToBeInterpolated.resize(count);
-                    for (size_t index = 0; index < count; index++)
-                    {
-                        sampler.m_TRSoutputValuesToBeInterpolated[index] = glm::vec4(outputBuffer[index]);
-                    }
-                    break;
-                }
-                default:
-                {
-                    assert(false);
-                    //CORE_ASSERT(false, "void GltfBuilder::LoadSkeletonsGltf(...): accessor type not found");
-                    break;
-                }
-                }
-            }
-        }
-        if (animation->m_Samplers.size()) // at least one sampler found
-        {
-            auto &sampler = animation->m_Samplers[0];
-            if (sampler.m_Timestamps.size() >= 2) // samplers have at least 2 keyframes to interpolate in between
-            {
-                animation->SetFirstKeyFrameTime(sampler.m_Timestamps[0]);
-                animation->SetLastKeyFrameTime(sampler.m_Timestamps.back());
-            }
-        }
-        // Each node of the skeleton has channels that point to samplers. Channels targeting non-joint nodes (e.g. a
-        // prop, camera, or missing target node) or unsupported paths (morph weights) are skipped so they do not
-        // default-insert joint 0 in m_GlobalNodeToJointIndex.
-        animation->m_Channels.reserve(gltfAnimation.channels.size());
-        for (const tinygltf::AnimationChannel& glTFChannel : gltfAnimation.channels)
-        {
-            if (g_Skeleton->m_GlobalNodeToJointIndex.find(glTFChannel.target_node) ==
-                g_Skeleton->m_GlobalNodeToJointIndex.end())
-            {
+            // Channels that target other nodes (e.g. a prop or a camera) or morph weights are skipped
+            if (gltfChannel.target_node < 0 || m_nodeToJoint[gltfChannel.target_node] == -1)
                 continue;
-            }
-
-            SkeletalAnimation::Channel channel{};
-            channel.m_SamplerIndex = glTFChannel.sampler;
-            channel.m_Node = glTFChannel.target_node;
-            if (glTFChannel.target_path == "translation")
+            AnimationClip::Channel channel;
+            channel.m_joint = static_cast<uint32_t>(m_nodeToJoint[gltfChannel.target_node]);
+            channel.m_sampler = static_cast<uint32_t>(clip.m_samplers.size()); // one sampler per channel
+            size_t valueComponents = 3;
+            if (gltfChannel.target_path == "translation")
             {
-                channel.m_Path = SkeletalAnimation::Path::TRANSLATION;
+                channel.m_path = AnimationClip::Path::TRANSLATION;
             }
-            else if (glTFChannel.target_path == "rotation")
+            else if (gltfChannel.target_path == "rotation")
             {
-                channel.m_Path = SkeletalAnimation::Path::ROTATION;
+                channel.m_path = AnimationClip::Path::ROTATION;
+                valueComponents = 4;
             }
-            else if (glTFChannel.target_path == "scale")
+            else if (gltfChannel.target_path == "scale")
             {
-                channel.m_Path = SkeletalAnimation::Path::SCALE;
+                channel.m_path = AnimationClip::Path::SCALE;
             }
             else
             {
                 continue;
             }
-            animation->m_Channels.push_back(channel);
+
+            const tinygltf::AnimationSampler& gltfSampler = gltfAnimation.samplers.at(gltfChannel.sampler);
+            AnimationClip::Sampler sampler;
+            if (gltfSampler.interpolation == "STEP")
+                sampler.m_interpolation = AnimationClip::Interpolation::STEP;
+            else if (gltfSampler.interpolation == "CUBICSPLINE")
+                sampler.m_interpolation = AnimationClip::Interpolation::CUBICSPLINE;
+            sampler.m_times = readAccessor(gltfSampler.input);
+            const std::vector<float> values = readAccessor(gltfSampler.output);
+            const size_t valuesPerTime = sampler.m_interpolation == AnimationClip::Interpolation::CUBICSPLINE ? 3 : 1;
+            if (sampler.m_times.empty() || values.size() != sampler.m_times.size() * valuesPerTime * valueComponents)
+            {
+                std::cerr << "GLTFModel: skipping a channel of animation '" << clip.m_name << "': it does not have one value per keyframe" << std::endl;
+                continue;
+            }
+            sampler.m_values.resize(sampler.m_times.size() * valuesPerTime, glm::vec4(0.0f));
+            for (size_t i = 0; i < values.size(); i++)
+                sampler.m_values[i / valueComponents][static_cast<int>(i % valueComponents)] = values[i];
+
+            startTime = std::min(startTime, sampler.m_times.front());
+            endTime = std::max(endTime, sampler.m_times.back());
+            clip.m_samplers.push_back(std::move(sampler));
+            clip.m_channels.push_back(channel);
         }
-        if (!animation->m_Channels.empty())
-        {
-            g_animations.push_back(animation);
-        }
-    }
 
-    // testing begin
-    if (g_animations.size() > 0)
-    {
-        g_animations[0]->Start();
-        g_animations[0]->Update(0.1f, *g_Skeleton);
-    }
-    // testing end
-}
-
-void GLTFModel::applyVertexSkinning(RenderSys::VertexBuffer& vertexBuffer)
-{
-    if (m_jointVec.size() == 0 || m_weightVec.size() == 0)
-    {
-        return;
-    }
-
-    for (int jointIndex = 0; jointIndex < m_jointVec.size(); ++jointIndex) 
-    {
-        auto jointMatrix = g_Skeleton->m_ShaderData.m_FinalJointsMatrices[m_jointVec[jointIndex].x];
-        glm::vec4 weightIndex = glm::make_vec4(m_weightVec.at(jointIndex));
-        glm::mat4 skinMat =
-            weightIndex.x * jointMatrix +
-            weightIndex.y * jointMatrix +
-            weightIndex.z * jointMatrix +
-            weightIndex.w * jointMatrix;
-        // Apply the skinning matrix to the vertex position
-        vertexBuffer.vertices.at(jointIndex).position = jointMatrix * glm::vec4(vertexBuffer.vertices.at(jointIndex).position, 1.0f);
-        // Apply the skinning matrix to the vertex normal
-        vertexBuffer.vertices.at(jointIndex).normal = jointMatrix * glm::vec4(vertexBuffer.vertices.at(jointIndex).normal, 0.0f);
+        if (clip.m_channels.empty())
+            continue;
+        clip.m_startTime = startTime;
+        clip.m_duration = endTime - startTime;
+        std::cout << "GLTFModel: animation '" << clip.m_name << "', " << clip.m_duration << " s" << std::endl;
+        m_skeleton->m_clips.push_back(std::move(clip));
     }
 }
 
@@ -810,8 +768,12 @@ void GLTFModel::traverse(const uint32_t parent, uint32_t nodeIndex)
     {
         std::cout << node.name << " : Mesh= " << node.mesh << std::endl;
         const auto& gltfMesh = m_gltfModel->meshes.at(node.mesh);
-        loadMesh(gltfMesh, nodeEntity);
-        
+        const auto skin = node.skin > -1 ? m_skins.at(node.skin) : nullptr;
+        loadMesh(gltfMesh, nodeEntity, skin.get());
+        if (skin)
+        {
+            m_sceneRef.m_Registry.emplace<SkinComponent>(nodeEntity, skin, glm::inverse(getNodeMatrixInModel(nodeIndex)));
+        }
     }
 
     loadTransform(nodeEntity, node, parent);

@@ -44,6 +44,7 @@ public:
     void CreateFrameBuffer();
     uint32_t CreateVertexBuffer(const RenderSys::VertexBuffer& bufferData, RenderSys::VertexBufferLayout bufferLayout);
     void CreateIndexBuffer(uint32_t vertexBufferID, const std::vector<uint32_t> &bufferData);
+    void CreateSkinVertexBuffer(uint32_t vertexBufferID, const std::vector<RenderSys::SkinVertex>& skinVertices);
     void SetClearColor(glm::vec4 clearColor);
     void CreateBindGroup(const std::vector<RenderSys::BindGroupLayoutEntry>& bindGroupLayoutEntries);
     void CreateUniformBuffer(uint32_t binding, uint32_t sizeOfOneUniform);

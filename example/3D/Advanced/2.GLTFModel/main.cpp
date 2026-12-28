@@ -85,6 +85,14 @@ public:
 				vertexShader.stage = RenderSys::ShaderStage::Vertex;
 				vertexShader.SetIncludeDirectory(std::string(RESOURCE_DIR) + "/Shaders");
 				m_renderer->SetShader(vertexShader);
+
+				// The same shader for meshes with a skin, which follow the pose of their instance
+				RenderSys::Shader skinnedVertexShader("Skinned-Vertex", std::string(content.data(), content.size()));
+				skinnedVertexShader.type = RenderSys::ShaderType::SPIRV;
+				skinnedVertexShader.stage = RenderSys::ShaderStage::Vertex;
+				skinnedVertexShader.SetIncludeDirectory(std::string(RESOURCE_DIR) + "/Shaders");
+				skinnedVertexShader.AddMacroDefinition("SKINNED");
+				m_renderer->SetShader(skinnedVertexShader);
 			}
 
 			{
@@ -173,11 +181,13 @@ public:
 			auto& meshComponent = view.get<RenderSys::MeshComponent>(entity);
 			auto vertexBuffer = meshComponent.m_Mesh->m_meshData->getVertexBufferForRenderer();
 			assert(vertexBuffer.size() > 0);
-			m_model->applyVertexSkinningOnCPU(vertexBuffer);
 			const auto vertexBufID = m_renderer->SetVertexBufferData(vertexBuffer, vertexBufferLayout);
 			meshComponent.m_Mesh->vertexBufferID = vertexBufID;
 			assert(meshComponent.m_Mesh->m_meshData->indices.size() > 0);
 			m_renderer->SetIndexBufferData(vertexBufID, meshComponent.m_Mesh->m_meshData->indices);
+			const auto skinVertices = meshComponent.m_Mesh->m_meshData->getSkinVerticesForRenderer();
+			if (!skinVertices.empty())
+				m_renderer->SetSkinVertexData(vertexBufID, skinVertices);
 		}
 
 		constexpr int N = 32;
@@ -192,14 +202,15 @@ public:
 		// Two NxN grids at the same positions: one drawn through instancing (one draw per submesh), one through
 		// copies (one draw per copy per submesh). The toggle in Settings picks which one is drawn.
 		for (int i = 0; i < N * N; ++i)
-			m_scene->AddInstanceOfSubTree(i, gridPlacement(i), m_scene->m_rootNodeIndex, m_scene->m_instancedRootNodeIndex);
+			m_instanceRoots.push_back(m_scene->AddInstanceOfSubTree(i, gridPlacement(i), m_scene->m_rootNodeIndex, m_scene->m_instancedRootNodeIndex));
 		m_instancedDraws = drawableEntities(); // the source mesh entities, one per mesh
 
 		for (int i = 0; i < N * N; ++i)
-			m_scene->AddCopyOfSubTree(i, gridPlacement(i), m_scene->m_rootNodeIndex, m_scene->m_instancedRootNodeIndex);
+			m_copyRoots.push_back(m_scene->AddCopyOfSubTree(i, gridPlacement(i), m_scene->m_rootNodeIndex, m_scene->m_instancedRootNodeIndex));
 		for (auto entity : drawableEntities())
 			if (std::find(m_instancedDraws.begin(), m_instancedDraws.end(), entity) == m_instancedDraws.end())
 				m_copyDraws.push_back(entity); // one per copy per mesh
+		animateDrawnGrid();
 
 		std::vector<RenderSys::BindGroupLayoutEntry> bindingLayoutEntries(2);
 		// The uniform buffer binding that we already had
@@ -250,7 +261,8 @@ public:
 		if (m_renderer)
 		{
 			m_cameraController->OnUpdate(RenderSys::GetCameraInputFromWalnut());
-			m_scene->Update();
+			m_animationTime += ts;
+			m_scene->Update(ts);
 
 			m_renderer->BeginFrame();
 			m_renderer->BeginRenderPass();
@@ -286,11 +298,14 @@ public:
 		ImGui::Begin("Settings");
         ImGui::Text("Last render: %.3fms", m_lastRenderTime);
 		m_gpuTimingPanel.OnImGuiRender(*m_renderer);
+		const bool drewInstanced = m_drawInstanced;
 		if (ImGui::RadioButton("Instances", m_drawInstanced))
 			m_drawInstanced = true;
 		ImGui::SameLine();
 		if (ImGui::RadioButton("Copies", !m_drawInstanced))
 			m_drawInstanced = false;
+		if (m_drawInstanced != drewInstanced)
+			animateDrawnGrid();
 		ImGui::Text("Draw calls: %u", m_drawCallCount);
 		static ImVec4 newClearColorImgui = ImVec4(0.45f, 0.55f, 0.60f, 1.00f);
 		ImGui::ColorEdit3("Clear Color", (float*)&newClearColorImgui); 
@@ -317,6 +332,21 @@ public:
 	}
 
 private:
+	// Everyone in the drawn grid walks, each at a time of their own, and the hidden grid stands still. The time depends
+	// only on the place in the grid, so both grids show the same picture.
+	void animateDrawnGrid()
+	{
+		const auto& drawnRoots = m_drawInstanced ? m_instanceRoots : m_copyRoots;
+		for (size_t i = 0; i < drawnRoots.size(); ++i)
+		{
+			RenderSys::AnimationPlayback playback;
+			playback.m_time = m_animationTime + 0.37f * i; // PlayAnimation wraps it into the clip
+			m_scene->PlayAnimation(drawnRoots[i], "Walking", playback);
+		}
+		for (auto root : m_drawInstanced ? m_copyRoots : m_instanceRoots)
+			m_scene->SetAnimationSpeed(root, 0.0f);
+	}
+
 	// The entities the render loop draws: every mesh entity with an InstanceTagComponent
 	std::vector<entt::entity> drawableEntities() const
 	{
@@ -350,6 +380,9 @@ private:
     uint32_t m_viewportHeight = 0;
     float m_lastRenderTime = 0.0f;
 	glm::vec4 m_clearColor = glm::vec4(0.45f, 0.55f, 0.60f, 1.00f);
+	std::vector<entt::entity> m_instanceRoots;  // one per place in the grid, in order
+	std::vector<entt::entity> m_copyRoots;
+	float m_animationTime = 0.0f;               // seconds
 	std::vector<entt::entity> m_instancedDraws; // source mesh entities, each drawing every instance of its mesh
 	std::vector<entt::entity> m_copyDraws;      // copy entities, each drawing one copy
 	bool m_drawInstanced = true;

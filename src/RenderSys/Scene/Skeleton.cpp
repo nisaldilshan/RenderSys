@@ -1,91 +1,40 @@
 #include "Skeleton.h"
 
+#include <algorithm>
+#include <cassert>
+
 namespace RenderSys
 {
 
-
-void Skeleton::Traverse()
+const AnimationClip* Skeleton::FindClip(const std::string& name) const
 {
-    //LOG_CORE_WARN("Skeleton: {0}", m_Name);
-    uint32_t indent = 0;
-    std::string indentStr(indent, ' ');
-    auto& joint = m_Joints[0]; // root joint
-    Traverse(joint, indent + 1);
+    const auto clip = std::find_if(m_clips.begin(), m_clips.end(), [&](const AnimationClip& c) { return c.m_name == name; });
+    return clip != m_clips.end() ? &*clip : nullptr;
 }
 
-void Skeleton::Traverse(Joint const &joint, uint32_t indent)
+void Skeleton::GetRestPose(std::vector<JointPose>& pose) const
 {
-    std::string indentStr(indent, ' ');
-    size_t numberOfChildren = joint.m_Children.size();
-    // LOG_CORE_INFO("{0}name: {1}, m_Parent: {2}, m_Children.size(): {3}", indentStr, joint.m_Name,
-    //                 joint.m_ParentJoint, numberOfChildren);
-    for (size_t childIndex = 0; childIndex < numberOfChildren; ++childIndex)
-    {
-        int jointIndex = joint.m_Children[childIndex];
-        //LOG_CORE_INFO("{0}child {1}: index: {2}", indentStr, childIndex, jointIndex);
-    }
-
-    for (size_t childIndex = 0; childIndex < numberOfChildren; ++childIndex)
-    {
-        int jointIndex = joint.m_Children[childIndex];
-        Traverse(m_Joints[jointIndex], indent + 1);
-    }
+    pose.resize(m_joints.size());
+    for (size_t i = 0; i < m_joints.size(); i++)
+        pose[i] = m_joints[i].m_restPose;
 }
 
-void Skeleton::Update()
+void Skeleton::GetModelMatrices(const std::vector<JointPose>& pose, std::vector<glm::mat4>& modelMatrices) const
 {
-    // update the final global transform of all joints
-    int16_t numberOfJoints = static_cast<int16_t>(m_Joints.size());
-    if (numberOfJoints == 0)
+    assert(pose.size() == m_joints.size());
+    modelMatrices.resize(m_joints.size());
+    for (size_t i = 0; i < m_joints.size(); i++)
     {
-        return;
-    }
-
-    if (!m_IsAnimated) // used for debugging to check if the model renders w/o deformation
-    {
-        for (int16_t jointIndex = 0; jointIndex < numberOfJoints; ++jointIndex)
-        {
-            m_ShaderData.m_FinalJointsMatrices[jointIndex] = glm::mat4(1.0f);
-        }
-    }
-    else
-    {
-        // STEP 1: apply animation results
-        for (int16_t jointIndex = 0; jointIndex < numberOfJoints; ++jointIndex)
-        {
-            m_ShaderData.m_FinalJointsMatrices[jointIndex] = m_Joints[jointIndex].GetDeformedBindMatrix();
-        }
-
-        // STEP 2: recursively update final joint matrices
-        UpdateJoint(ROOT_JOINT);
-
-        // STEP 3: bring back into model space
-        for (int16_t jointIndex = 0; jointIndex < numberOfJoints; ++jointIndex)
-        {
-            m_ShaderData.m_FinalJointsMatrices[jointIndex] =
-                m_ShaderData.m_FinalJointsMatrices[jointIndex] * m_Joints[jointIndex].m_InverseBindMatrix;
-        }
+        const int32_t parent = m_joints[i].m_parent; // comes before i, so its matrix is final
+        const glm::mat4 local = pose[i].ToMatrix();
+        modelMatrices[i] = parent == NO_PARENT ? local : modelMatrices[parent] * local;
     }
 }
 
-void Skeleton::UpdateJoint(int16_t jointIndex)
+void Skin::GetJointMatrices(const std::vector<glm::mat4>& modelMatrices, const glm::mat4& meshFromModel, glm::mat4* jointMatrices) const
 {
-    auto& currentJoint = m_Joints[jointIndex]; // just a reference for easier code
-
-    int16_t parentJoint = currentJoint.m_ParentJoint;
-    if (parentJoint != NO_PARENT)
-    {
-        m_ShaderData.m_FinalJointsMatrices[jointIndex] =
-            m_ShaderData.m_FinalJointsMatrices[parentJoint] * m_ShaderData.m_FinalJointsMatrices[jointIndex];
-    }
-
-    // update children
-    size_t numberOfChildren = currentJoint.m_Children.size();
-    for (size_t childIndex = 0; childIndex < numberOfChildren; ++childIndex)
-    {
-        int childJoint = currentJoint.m_Children[childIndex];
-        UpdateJoint(childJoint);
-    }
+    for (size_t i = 0; i < m_joints.size(); i++)
+        jointMatrices[i] = meshFromModel * modelMatrices[m_joints[i]] * m_inverseBindMatrices[i];
 }
 
-}
+} // namespace RenderSys

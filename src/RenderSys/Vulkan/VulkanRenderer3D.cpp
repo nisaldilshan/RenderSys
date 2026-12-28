@@ -17,6 +17,7 @@
 
 #include <array>
 #include <atomic>
+#include <cstring>
 #include <iostream>
 
 namespace RenderSys
@@ -29,6 +30,33 @@ void ReportSkippedMesh(std::atomic<bool>& reported, const std::string& meshName,
 {
     if (!reported.exchange(true, std::memory_order_relaxed))
         std::cerr << "RenderMesh: skipped mesh '" << meshName << "': " << reason << std::endl;
+}
+
+// Creates a buffer that holds a copy of data. Returns false, after logging, if that fails.
+bool CreateFilledBuffer(const VkBufferUsageFlags usage, const void* data, const VkDeviceSize byteSize, VkBuffer& buffer, VmaAllocation& memory)
+{
+    VkBufferCreateInfo bufferInfo = {};
+    bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    bufferInfo.size = byteSize;
+    bufferInfo.usage = usage;
+    bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    VmaAllocationCreateInfo vmaAllocInfo{};
+    vmaAllocInfo.usage = VMA_MEMORY_USAGE_CPU_TO_GPU;
+    if (vmaCreateBuffer(RenderSys::Vulkan::GetMemoryAllocator(), &bufferInfo, &vmaAllocInfo, &buffer, &memory, nullptr) != VK_SUCCESS)
+    {
+        std::cout << "vkCreateBuffer() failed!" << std::endl;
+        return false;
+    }
+
+    void* mapped = nullptr;
+    if (vmaMapMemory(RenderSys::Vulkan::GetMemoryAllocator(), memory, &mapped) != VK_SUCCESS)
+    {
+        std::cout << "vkMapMemory() failed" << std::endl;
+        return false;
+    }
+    std::memcpy(mapped, data, byteSize);
+    vmaUnmapMemory(RenderSys::Vulkan::GetMemoryAllocator(), memory);
+    return true;
 }
 } // namespace
 
@@ -253,6 +281,13 @@ void VulkanRenderer3D::DestroyBuffers()
             vmaDestroyBuffer(RenderSys::Vulkan::GetMemoryAllocator(), vertexIndexBufferInfo->m_indexBuffer, vertexIndexBufferInfo->m_indexBufferMemory);
             vertexIndexBufferInfo->m_indexBuffer = VK_NULL_HANDLE;
             vertexIndexBufferInfo->m_indexBufferMemory = VK_NULL_HANDLE;
+        }
+
+        if (vertexIndexBufferInfo->m_skinVertexBuffer != VK_NULL_HANDLE)
+        {
+            vmaDestroyBuffer(RenderSys::Vulkan::GetMemoryAllocator(), vertexIndexBufferInfo->m_skinVertexBuffer, vertexIndexBufferInfo->m_skinVertexBufferMemory);
+            vertexIndexBufferInfo->m_skinVertexBuffer = VK_NULL_HANDLE;
+            vertexIndexBufferInfo->m_skinVertexBufferMemory = VK_NULL_HANDLE;
         }
     }
     m_vertexIndexBufferInfoMap.clear();
@@ -490,25 +525,38 @@ void VulkanRenderer3D::DestroyRenderPass()
     vkDestroyRenderPass(Vulkan::GetDevice(), m_renderpass, nullptr);
 }
 
+std::vector<VkPipelineShaderStageCreateInfo> VulkanRenderer3D::GetShaderStages(const std::string& vertexShader, const std::string& fragmentShader) const
+{
+    std::vector<VkPipelineShaderStageCreateInfo> shaderStageInfos;
+    for (const auto& name : {vertexShader, fragmentShader})
+    {
+        const auto shaderIter = m_shaderMap.find(name);
+        if (shaderIter == m_shaderMap.end())
+        {
+            std::cout << "error: could not find " << name << " shader" << std::endl;
+            assert(false);
+            return {};
+        }
+        shaderStageInfos.push_back(shaderIter->second.shaderStageInfo);
+    }
+    return shaderStageInfos;
+}
+
+Vulkan::VertexInputLayout VulkanRenderer3D::GetSkinnedVertexInputLayout() const
+{
+    // Locations 5 and 6 are in_joints and in_weights in instance-transform.glsl
+    Vulkan::VertexInputLayout layout = m_vertexInputLayout;
+    layout.m_vertexBindingDescs.push_back({1, sizeof(RenderSys::SkinVertex), VK_VERTEX_INPUT_RATE_VERTEX});
+    layout.m_vertexAttribDescs.push_back({5, 1, VK_FORMAT_R16G16B16A16_UINT, offsetof(RenderSys::SkinVertex, joints)});
+    layout.m_vertexAttribDescs.push_back({6, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(RenderSys::SkinVertex, weights)});
+    return layout;
+}
+
 void VulkanRenderer3D::CreatePipeline(RenderSys::Handedness cameraHandedness)
 {
-    auto vertexShaderIter = m_shaderMap.find("Vertex");
-    if (vertexShaderIter == m_shaderMap.end()) {
-        std::cout << "error: could not find Vertex shader" << std::endl;
-        assert(false);
+    const auto shaderStageInfos = GetShaderStages("Vertex", "Fragment");
+    if (shaderStageInfos.empty())
         return;
-    }
-    auto fragmentShaderIter = m_shaderMap.find("Fragment");
-    if (fragmentShaderIter == m_shaderMap.end()) {
-        std::cout << "error: could not find Fragment shader" << std::endl;
-        assert(false);
-        return;
-    }
-
-    std::vector<VkPipelineShaderStageCreateInfo> shaderStageInfos = {
-        vertexShaderIter->second.shaderStageInfo, 
-        fragmentShaderIter->second.shaderStageInfo
-    }; 
     std::vector<VkDescriptorSetLayout> layouts{m_mainBindGroupLayout, 
                                                     RenderSys::GetMaterialBindGroupLayout(),
                                                     RenderSys::GetResourceBindGroupLayout()};
@@ -519,6 +567,12 @@ void VulkanRenderer3D::CreatePipeline(RenderSys::Handedness cameraHandedness)
         std::cout << "error: could not create pipeline" << std::endl;
         assert(false);
         return;
+    }
+
+    if (m_shaderMap.count("Skinned-Vertex"))
+    {
+        m_skinnedPbrRenderPipeline = std::make_unique<RenderSys::Vulkan::PbrRenderPipeline>(
+            m_renderpass, layouts, GetSkinnedVertexInputLayout(), GetShaderStages("Skinned-Vertex", "Fragment"), vkFrontFace);
     }
 }
 
@@ -553,9 +607,7 @@ uint32_t VulkanRenderer3D::CreateVertexBuffer(const RenderSys::VertexBuffer& buf
 
     if (m_vertexInputLayout.m_vertexAttribDescs.size() == 0)
     {
-        m_vertexInputLayout.m_vertexBindingDescs.binding = 0;
-        m_vertexInputLayout.m_vertexBindingDescs.stride = bufferLayout.arrayStride;
-        m_vertexInputLayout.m_vertexBindingDescs.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
+        m_vertexInputLayout.m_vertexBindingDescs.push_back({0, static_cast<uint32_t>(bufferLayout.arrayStride), VK_VERTEX_INPUT_RATE_VERTEX});
         for (size_t i = 0; i < bufferLayout.attributeCount; i++)
         {
             RenderSys::VertexAttribute attrib = bufferLayout.attributes[i];
@@ -570,30 +622,9 @@ uint32_t VulkanRenderer3D::CreateVertexBuffer(const RenderSys::VertexBuffer& buf
     
     auto vertexIndexBufferInfo = std::make_shared<Vulkan::VertexIndexBufferInfo>();
     vertexIndexBufferInfo->m_vertexCount = vertexCount;
-    VkBufferCreateInfo bufferInfo = {};
-    bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-    bufferInfo.size = bufferLength;
-    bufferInfo.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
-    bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    VmaAllocationCreateInfo vmaAllocInfo{};
-    vmaAllocInfo.usage = VMA_MEMORY_USAGE_CPU_TO_GPU;
-
-    if (vmaCreateBuffer(RenderSys::Vulkan::GetMemoryAllocator(), &bufferInfo, &vmaAllocInfo, 
-                        &vertexIndexBufferInfo->m_vertexBuffer, &vertexIndexBufferInfo->m_vertexBufferMemory, nullptr) != VK_SUCCESS) {
-        std::cout << "vkCreateBuffer() failed!" << std::endl;
+    if (!CreateFilledBuffer(VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, bufferData.vertices.data(), bufferLength,
+                            vertexIndexBufferInfo->m_vertexBuffer, vertexIndexBufferInfo->m_vertexBufferMemory))
         return 0;
-    }
-
-    // copy data to the buffer
-    void *buf;
-    auto res = vmaMapMemory(RenderSys::Vulkan::GetMemoryAllocator(), vertexIndexBufferInfo->m_vertexBufferMemory, &buf);
-    if (res != VK_SUCCESS) {
-        std::cout << "vkMapMemory() failed" << std::endl;
-        return 0;
-    }
-
-    std::memcpy(buf, bufferData.vertices.data(), bufferLength);
-    vmaUnmapMemory(RenderSys::Vulkan::GetMemoryAllocator(), vertexIndexBufferInfo->m_vertexBufferMemory);
 
     std::cout << "Vertex buffer: " << vertexIndexBufferInfo->m_vertexBuffer << std::endl;
     const uint32_t key = m_vertexIndexBufferInfoMap.size() + 1;
@@ -616,32 +647,27 @@ void VulkanRenderer3D::CreateIndexBuffer(uint32_t vertexBufferID, const std::vec
     }
     auto vertexIndexBufferInfo = vertexIndexBufferInfoIter->second;
     vertexIndexBufferInfo->m_indexCount = bufferData.size();
-    
-    VkBufferCreateInfo bufferInfo = {};
-    bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-    bufferInfo.size = vertexIndexBufferInfo->m_indexCount * 4;
-    bufferInfo.usage = VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
-    bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    VmaAllocationCreateInfo vmaAllocInfo{};
-    vmaAllocInfo.usage = VMA_MEMORY_USAGE_CPU_TO_GPU;
 
-    auto res = vmaCreateBuffer(RenderSys::Vulkan::GetMemoryAllocator(), &bufferInfo, &vmaAllocInfo, &vertexIndexBufferInfo->m_indexBuffer, &vertexIndexBufferInfo->m_indexBufferMemory, nullptr);
-    if (res != VK_SUCCESS) {
-        std::cout << "vkCreateBuffer() failed!" << std::endl;
+    if (!CreateFilledBuffer(VK_BUFFER_USAGE_INDEX_BUFFER_BIT, bufferData.data(), bufferData.size() * sizeof(bufferData[0]),
+                            vertexIndexBufferInfo->m_indexBuffer, vertexIndexBufferInfo->m_indexBufferMemory))
         return;
-    }
 
-    // copy data to the buffer
-    void *buf;
-    res = vmaMapMemory(RenderSys::Vulkan::GetMemoryAllocator(), vertexIndexBufferInfo->m_indexBufferMemory, &buf);
-    if (res != VK_SUCCESS) {
-        std::cout << "vkMapMemory() failed" << std::endl;
-        return;
-    }
-
-    std::memcpy(buf, bufferData.data(), bufferInfo.size);
-    vmaUnmapMemory(RenderSys::Vulkan::GetMemoryAllocator(), vertexIndexBufferInfo->m_indexBufferMemory);
     std::cout << "Index buffer: " << vertexIndexBufferInfo->m_indexBuffer << std::endl;
+}
+
+void VulkanRenderer3D::CreateSkinVertexBuffer(uint32_t vertexBufferID, const std::vector<RenderSys::SkinVertex>& skinVertices)
+{
+    const auto vertexIndexBufferInfoIter = m_vertexIndexBufferInfoMap.find(vertexBufferID);
+    if (vertexIndexBufferInfoIter == m_vertexIndexBufferInfoMap.end() || vertexIndexBufferInfoIter->second->m_vertexCount != skinVertices.size())
+    {
+        std::cerr << "SetSkinVertexData: there is no vertex buffer " << vertexBufferID << " with " << skinVertices.size() << " vertices" << std::endl;
+        assert(false);
+        return;
+    }
+    auto& vertexIndexBufferInfo = *vertexIndexBufferInfoIter->second;
+    assert(vertexIndexBufferInfo.m_skinVertexBuffer == VK_NULL_HANDLE);
+    CreateFilledBuffer(VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, skinVertices.data(), skinVertices.size() * sizeof(RenderSys::SkinVertex),
+                       vertexIndexBufferInfo.m_skinVertexBuffer, vertexIndexBufferInfo.m_skinVertexBufferMemory);
 }
 
 void VulkanRenderer3D::SetClearColor(glm::vec4 clearColor)
@@ -729,7 +755,16 @@ void VulkanRenderer3D::SetUniformData(uint32_t binding, const void* bufferData)
 
 void VulkanRenderer3D::BindResources()
 {
-    vkCmdBindPipeline(m_commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pbrRenderPipeline->GetPipeline());
+    BindPipeline(m_pbrRenderPipeline->GetPipeline());
+}
+
+void VulkanRenderer3D::BindPipeline(VkPipeline pipeline)
+{
+    if (pipeline != m_boundPipeline)
+    {
+        vkCmdBindPipeline(m_commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+        m_boundPipeline = pipeline;
+    }
 }
 
 void VulkanRenderer3D::Render()
@@ -793,7 +828,30 @@ void VulkanRenderer3D::RenderMesh(const RenderSys::MeshComponent& meshComponent,
     }
     const Vulkan::VertexIndexBufferInfo& vertexIndexBufferInfo = *vertexIndexBufferInfoIter->second;
 
+    const bool isSkinned = vertexIndexBufferInfo.m_skinVertexBuffer != VK_NULL_HANDLE;
+    if (isSkinned && !(shadowPass ? m_skinnedShadowRenderPipeline != nullptr : m_skinnedPbrRenderPipeline != nullptr))
+    {
+        static std::atomic<bool> reported{false};
+        ReportSkippedMesh(reported, meshComponent.m_Name, "it is skinned, and no Skinned-Vertex (or, for shadows, Skinned-Shadow-Vertex) shader was set");
+        return;
+    }
+    VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
+    if (shadowPass)
+    {
+        const auto& pipeline = isSkinned ? m_skinnedShadowRenderPipeline : m_shadowRenderPipeline;
+        BindPipeline(pipeline->GetPipeline());
+        pipelineLayout = pipeline->GetPipelineLayout();
+    }
+    else
+    {
+        const auto& pipeline = isSkinned ? m_skinnedPbrRenderPipeline : m_pbrRenderPipeline;
+        BindPipeline(pipeline->GetPipeline());
+        pipelineLayout = pipeline->GetPipelineLayout();
+    }
+
     VkDeviceSize offset = 0;
+    if (isSkinned)
+        vkCmdBindVertexBuffers(m_commandBuffer, 1, 1, &vertexIndexBufferInfo.m_skinVertexBuffer, &offset);
     vkCmdBindVertexBuffers(m_commandBuffer, 0, 1, &vertexIndexBufferInfo.m_vertexBuffer, &offset);
     if (vertexIndexBufferInfo.m_indexCount > 0)
     {
@@ -802,7 +860,6 @@ void VulkanRenderer3D::RenderMesh(const RenderSys::MeshComponent& meshComponent,
     }
 
     assert(m_mainBindGroup != VK_NULL_HANDLE);
-    const VkPipelineLayout pipelineLayout = shadowPass ? m_shadowRenderPipeline->GetPipelineLayout() : m_pbrRenderPipeline->GetPipelineLayout();
     for (size_t i = 0; i < mesh->subMeshes.size(); i++)
     {
         const auto& subMesh = mesh->subMeshes[i];
@@ -812,6 +869,14 @@ void VulkanRenderer3D::RenderMesh(const RenderSys::MeshComponent& meshComponent,
             // A mesh entity that was never instanced or copied has no instance buffer to draw from
             static std::atomic<bool> reported{false};
             ReportSkippedMesh(reported, meshComponent.m_Name, "it has no instance resource (it was never instanced or copied)");
+            continue;
+        }
+        if (isSkinned && !resource->GetBuffer(Resource::SKELETAL_ANIMATION_BUFFER_INDEX))
+        {
+            // The skinned shader would read an unbound buffer
+            static std::atomic<bool> reported{false};
+            ReportSkippedMesh(reported, meshComponent.m_Name, "it is skinned, but its entity had no SkinComponent when it was instanced or copied");
+            assert(false);
             continue;
         }
         if (!subMesh.m_Material)
@@ -947,23 +1012,9 @@ void VulkanRenderer3D::CreateShadowMap(uint32_t mapWidth, uint32_t mapHeight)
 void VulkanRenderer3D::CreateShadowPipeline(RenderSys::CullMode cullMode)
 {
     assert(m_shadowMap);
-    auto vertexShaderIter = m_shaderMap.find("Shadow-Vertex");
-    if (vertexShaderIter == m_shaderMap.end()) {
-        std::cout << "error: could not find Vertex shader" << std::endl;
-        assert(false);
+    const auto shaderStageInfos = GetShaderStages("Shadow-Vertex", "Shadow-Fragment");
+    if (shaderStageInfos.empty())
         return;
-    }
-    auto fragmentShaderIter = m_shaderMap.find("Shadow-Fragment");
-    if (fragmentShaderIter == m_shaderMap.end()) {
-        std::cout << "error: could not find Fragment shader" << std::endl;
-        assert(false);
-        return;
-    }
-
-    std::vector<VkPipelineShaderStageCreateInfo> shaderStageInfos = {
-        vertexShaderIter->second.shaderStageInfo,
-        fragmentShaderIter->second.shaderStageInfo
-    };
 
     std::vector<VkDescriptorSetLayout> layouts{m_mainBindGroupLayout,
                                                 RenderSys::GetMaterialBindGroupLayout(),
@@ -980,9 +1031,15 @@ void VulkanRenderer3D::CreateShadowPipeline(RenderSys::CullMode cullMode)
     {
         vkDeviceWaitIdle(Vulkan::GetDevice());
         m_shadowRenderPipeline.reset();
+        m_skinnedShadowRenderPipeline.reset();
     }
     m_shadowRenderPipeline = std::make_unique<Vulkan::ShadowRenderPipeline>(
         m_shadowMap->GetShadowRenderPass(), layouts, m_vertexInputLayout, shaderStageInfos, vkCullMode);
+    if (m_shaderMap.count("Skinned-Shadow-Vertex"))
+    {
+        m_skinnedShadowRenderPipeline = std::make_unique<Vulkan::ShadowRenderPipeline>(
+            m_shadowMap->GetShadowRenderPass(), layouts, GetSkinnedVertexInputLayout(), GetShaderStages("Skinned-Shadow-Vertex", "Shadow-Fragment"), vkCullMode);
+    }
 }
 
 void VulkanRenderer3D::SetShadowDepthBias(float constantFactor, float slopeFactor)
@@ -1028,7 +1085,7 @@ void VulkanRenderer3D::BeginShadowMapPass()
 void VulkanRenderer3D::RenderShadowMap(entt::registry& entityRegistry)
 {
     assert(m_shadowRenderPipeline);
-    vkCmdBindPipeline(m_commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, m_shadowRenderPipeline->GetPipeline());
+    BindPipeline(m_shadowRenderPipeline->GetPipeline());
     // A clamp of 0 needs no depthBiasClamp device feature
     vkCmdSetDepthBias(m_commandBuffer, m_shadowDepthBiasConstant, 0.0f, m_shadowDepthBiasSlope);
 
@@ -1084,7 +1141,9 @@ void VulkanRenderer3D::Destroy()
     DestroyRenderPass();
 
     m_pbrRenderPipeline.reset();
+    m_skinnedPbrRenderPipeline.reset();
     m_shadowRenderPipeline.reset();
+    m_skinnedShadowRenderPipeline.reset();
     m_shadowMap.reset();
     m_gpuTimer.Destroy();
 
@@ -1101,6 +1160,7 @@ void VulkanRenderer3D::ResetCommandBuffer()
     begin_info.flags |= VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     err = vkBeginCommandBuffer(m_commandBuffer, &begin_info);
     Vulkan::CheckVkResult(err);
+    m_boundPipeline = VK_NULL_HANDLE;
     m_gpuTimer.BeginFrame(m_commandBuffer);
 }
 

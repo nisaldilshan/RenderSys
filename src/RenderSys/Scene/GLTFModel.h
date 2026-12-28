@@ -20,7 +20,9 @@ class Primitive;
 
 namespace RenderSys
 {
-class MeshData;
+struct MeshData;
+struct Skeleton;
+struct Skin;
 class Scene;
 class GLTFModel
 {
@@ -36,12 +38,8 @@ public:
     
     void loadTextures();
     void loadMaterials();
-    void loadJointData();
-    void loadInverseBindMatrices();
-    void loadjointMatrices();
-    void loadSkeletons();
-    void loadAnimations();
-    void applyVertexSkinning(RenderSys::VertexBuffer& vertexBuffer);
+    void loadSkins(); // before getNodeGraphs, which gives the skinned mesh nodes their skins
+    void loadAnimations(); // of the joints that loadSkins found
     void getNodeGraphs();
     void printNodeGraph() const;
     const std::vector<std::shared_ptr<RenderSys::Texture>>& GetTextures() const { return m_textures; }
@@ -49,27 +47,13 @@ public:
 private:
     void loadTransform(entt::entity& nodeEntity, const tinygltf::Node &gltfNode, const uint32_t parent);
     std::vector<TextureSampler> loadTextureSamplers();
-    RenderSys::SubMesh loadPrimitive(const tinygltf::Primitive &primitive, std::shared_ptr<MeshData> modelData, const uint32_t indexCount);
-    void loadMesh(const tinygltf::Mesh& gltfMesh, entt::entity& nodeEntity);
+    RenderSys::SubMesh loadPrimitive(const tinygltf::Primitive &primitive, std::shared_ptr<MeshData> modelData, const uint32_t indexCount, const Skin* skin);
+    void loadSkinAttributes(const tinygltf::Primitive& primitive, const Skin& skin, MeshData& meshData, size_t vertexStart) const;
+    void loadMesh(const tinygltf::Mesh& gltfMesh, entt::entity& nodeEntity, const Skin* skin);
     void traverse(const uint32_t parent, uint32_t nodeIndex);
     std::shared_ptr<RenderSys::Material> createMaterial(int materialIndex);
-
-    template <typename T>
-    int LoadAccessor(const tinygltf::Accessor& accessor, const T*& pointer, uint32_t* count = nullptr, int* type = nullptr)
-    {
-        const tinygltf::BufferView& view = m_gltfModel->bufferViews[accessor.bufferView];
-        pointer =
-            reinterpret_cast<const T*>(&(m_gltfModel->buffers[view.buffer].data[accessor.byteOffset + view.byteOffset]));
-        if (count)
-        {
-            *count = static_cast<uint32_t>(accessor.count);
-        }
-        if (type)
-        {
-            *type = accessor.type;
-        }
-        return accessor.componentType;
-    }
+    std::vector<float> readAccessor(int accessorIndex) const; // every component of every element, in order
+    glm::mat4 getNodeMatrixInModel(int nodeIndex) const; // from the node's space to that of the model file
 
     Scene& m_sceneRef;
     std::unique_ptr<tinygltf::Model> m_gltfModel;
@@ -77,11 +61,10 @@ private:
 
     std::vector<std::shared_ptr<RenderSys::Texture>> m_textures;
     std::vector<std::shared_ptr<RenderSys::Material>> m_materials;
-    std::vector<int> m_nodeToJoint;
-    std::vector<glm::mat4> m_inverseBindMatrices;
-    std::vector<glm::mat4> m_jointMatrices;
-    std::vector<glm::tvec4<uint16_t>> m_jointVec;
-    std::vector<glm::vec4> m_weightVec;
+    std::vector<int> m_nodeParents; // by node index, -1 for a top node
+    std::vector<int> m_nodeToJoint; // by node index, the joint in m_skeleton, or -1
+    std::shared_ptr<Skeleton> m_skeleton; // null if the model has no skins
+    std::vector<std::shared_ptr<const Skin>> m_skins; // by skin index
 };
 
 }
