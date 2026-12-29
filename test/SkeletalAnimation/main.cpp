@@ -10,6 +10,7 @@
 // a skinned mesh's own node transform (which must have no effect), vertices with one to four joints, weights as floats
 // and as normalized bytes, weights that do not add up to 1, a mesh without a skin, all three interpolation modes, a
 // rotation keyframe stored as the negated quaternion, clips that do not start at 0 and one with a single keyframe.
+// A second file breaks the rules of glTF in ways tinygltf lets through, to check that the loader copes with it.
 // The 70 instances are more than the 64 an instance buffer starts with, so the joint buffer has to grow too.
 // Needs a Vulkan device. Exits with 0 on success.
 #include <RenderSys/Renderer3D.h>
@@ -17,6 +18,7 @@
 #include <RenderSys/Scene/Scene.h>
 #include <RenderSys/Scene/Model.h>
 #include <RenderSys/Scene/Mesh.h>
+#include <RenderSys/Components/AnimationComponents.h>
 #include <RenderSys/Components/MeshComponent.h>
 #include <RenderSys/Components/TagAndIDComponents.h>
 
@@ -332,6 +334,42 @@ void WriteModel(const std::filesystem::path& gltfPath, const std::filesystem::pa
     std::ofstream(binPath, std::ios::binary) << writer.buffer;
 }
 
+// Joints that tinygltf accepts and glTF does not allow. Every vertex has half its weight on one of them and the other
+// half on joint 0, the only one that skin 0 has.
+const std::vector<float> kInvalidJoints{-1.0f, NAN, 4294967296.0f /* 0, if it wraps around */, 1.0f};
+
+void WriteMalformedModel(const std::filesystem::path& gltfPath, const std::filesystem::path& binPath)
+{
+    GltfWriter writer;
+    const Mesh quad = FlagMesh();
+    std::vector<float> positions, joints, weights;
+    for (size_t i = 0; i < quad.size(); i++)
+    {
+        positions.insert(positions.end(), {quad[i].position.x, quad[i].position.y, quad[i].position.z});
+        joints.insert(joints.end(), {kInvalidJoints[i], 0, 0, 0});
+        weights.insert(weights.end(), {0.5f, 0.5f, 0, 0});
+    }
+    const std::string mesh = "{\"primitives\": [{\"attributes\": {\"POSITION\": " + std::to_string(writer.AddFloats(positions, "VEC3", 3)) +
+                             ", \"JOINTS_0\": " + std::to_string(writer.AddFloats(joints, "VEC4", 4)) +
+                             ", \"WEIGHTS_0\": " + std::to_string(writer.AddFloats(weights, "VEC4", 4)) +
+                             "}, \"indices\": " + std::to_string(writer.Add(std::vector<uint16_t>{0, 1, 2, 0, 2, 3}, "SCALAR", 5123, 6)) +
+                             ", \"material\": 0}]}";
+    GltfAnimation nod{writer};
+    nod.Add(static_cast<Node>(99), "translation", "LINEAR", {0, 1}, {0, 0, 0, 1, 1, 1}); // there is no node 99
+    nod.Add(static_cast<Node>(1), "translation", "LINEAR", {0, 1}, {0, 0, 0, 1, 1, 1});
+
+    std::ofstream(gltfPath) << "{\"asset\": {\"version\": \"2.0\"}, \"scene\": 0, \"scenes\": [{\"nodes\": [0]}], \"nodes\": ["
+        << "{\"name\": \"Root\", \"children\": [1, 2, 3, 4]}, {\"name\": \"Joint\"}, "
+        << "{\"name\": \"Skinned\", \"mesh\": 0, \"skin\": 0}, "
+        << "{\"name\": \"NoJoints\", \"mesh\": 0, \"skin\": 1}, "
+        << "{\"name\": \"NoSuchJoint\", \"mesh\": 0, \"skin\": 2}], "
+        << "\"skins\": [{\"joints\": [1]}, {\"joints\": []}, {\"joints\": [1, 99]}], \"materials\": [{}], \"meshes\": [" << mesh
+        << "], \"animations\": [" << nod.Json("Nod") << "], \"accessors\": [" << writer.accessors << "], \"bufferViews\": ["
+        << writer.bufferViews << "], \"buffers\": [{\"byteLength\": " << writer.buffer.size() << ", \"uri\": \""
+        << binPath.filename().string() << "\"}]}\n";
+    std::ofstream(binPath, std::ios::binary) << writer.buffer;
+}
+
 // ---- The expected image --------------------------------------------------------------------------------------------
 
 constexpr int kColumns = 10;
@@ -567,7 +605,40 @@ bool Check(bool condition, const char* label)
     return condition;
 }
 
-bool RunChecks(const std::filesystem::path& modelPath)
+// Needs an initialized renderer, for the instance buffers
+bool CheckMalformedModel(const std::filesystem::path& modelPath)
+{
+    RenderSys::Scene scene;
+    RenderSys::Model model(scene);
+    if (!Check(model.load(modelPath), "a malformed model loads"))
+        return false;
+
+    int skinned = 0, unskinned = 0;
+    bool weightsOk = true;
+    for (const auto entity : scene.m_Registry.view<RenderSys::MeshComponent>())
+    {
+        const auto& meshData = *scene.m_Registry.get<RenderSys::MeshComponent>(entity).m_Mesh->m_meshData;
+        const bool hasSkin = scene.m_Registry.all_of<RenderSys::SkinComponent>(entity);
+        if (!meshData.m_isSkinned && !hasSkin)
+        {
+            unskinned++;
+            continue;
+        }
+        skinned += meshData.m_isSkinned && hasSkin;
+        for (const auto& vertex : meshData.vertices)
+            weightsOk &= vertex.joint0 == glm::uvec4(0) && vertex.weight0 == glm::vec4(0, 1, 0, 0);
+    }
+    bool ok = Check(skinned == 1 && unskinned == 2, "skins without joints, or with invalid ones, are dropped");
+    ok &= Check(weightsOk, "negative, NaN and too large joints get no weight");
+
+    const uint32_t modelNode = scene.GetSceneGraphTreeNode(scene.m_rootNodeIndex).GetChildren().at(0);
+    const auto root = scene.AddInstanceOfSubTree(0, glm::mat4(1.0f), modelNode, scene.m_instancedRootNodeIndex);
+    ok &= Check(scene.PlayAnimation(root, "Nod"), "a clip with a channel for a missing node plays");
+    scene.Update(0.5f);
+    return ok;
+}
+
+bool RunChecks(const std::filesystem::path& modelPath, const std::filesystem::path& malformedModelPath)
 {
     auto renderer = std::make_unique<RenderSys::Renderer3D>();
     renderer->Init();
@@ -672,6 +743,12 @@ bool RunChecks(const std::filesystem::path& modelPath)
         ok &= Check(scene.PlayAnimation(roots[1], "Bend", {0.6f}) && scene.PlayAnimation(roots[7], "Wave") &&
                     scene.SetAnimationSpeed(roots[4], 1.0f) && scene.SetAnimationSpeed(roots[8], 0.0f), "changes while playing");
         ok &= checkFrame(0.5f, "after 2.25 s");
+
+        // The pipelines can be made again while the last frame may still use the old ones
+        renderer->CreatePipeline();
+        ok &= checkFrame(0.25f, "with new pipelines");
+
+        ok &= CheckMalformedModel(malformedModelPath);
     }
     renderer->Destroy();
     return ok;
@@ -684,6 +761,9 @@ int main()
     const auto modelPath = std::filesystem::temp_directory_path() / "rendersys_skeletal_animation.gltf";
     const auto bufferPath = std::filesystem::temp_directory_path() / "rendersys_skeletal_animation.bin";
     WriteModel(modelPath, bufferPath);
+    const auto malformedModelPath = std::filesystem::temp_directory_path() / "rendersys_malformed_skin.gltf";
+    const auto malformedBufferPath = std::filesystem::temp_directory_path() / "rendersys_malformed_skin.bin";
+    WriteMalformedModel(malformedModelPath, malformedBufferPath);
 
     RenderSys::Vulkan::ContextCreateInfo createInfo;
     createInfo.applicationName = "SkeletalAnimation";
@@ -691,11 +771,13 @@ int main()
     if (!RenderSys::Vulkan::CreateContext(createInfo))
         return EXIT_FAILURE;
 
-    const bool ok = RunChecks(modelPath);
+    const bool ok = RunChecks(modelPath, malformedModelPath);
     const uint32_t validationErrors = RenderSys::Vulkan::GetValidationErrorCount();
     RenderSys::Vulkan::DestroyContext();
     std::filesystem::remove(modelPath);
     std::filesystem::remove(bufferPath);
+    std::filesystem::remove(malformedModelPath);
+    std::filesystem::remove(malformedBufferPath);
 
     printf("skeletal animation %s, validation errors: %u\n", ok ? "matches" : "DIFFERS", validationErrors);
     return ok && validationErrors == 0 ? EXIT_SUCCESS : EXIT_FAILURE;

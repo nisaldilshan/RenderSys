@@ -64,7 +64,7 @@ private:
     std::vector<int> m_nodeParents; // by node index, -1 for a top node
     std::vector<int> m_nodeToJoint; // by node index, the joint in m_skeleton, or -1
     std::shared_ptr<Skeleton> m_skeleton; // null if the model has no skins
-    std::vector<std::shared_ptr<const Skin>> m_skins; // by skin index
+    std::vector<std::shared_ptr<const Skin>> m_skins; // by skin index, null for an unusable skin
 };
 
 }

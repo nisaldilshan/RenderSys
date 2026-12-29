@@ -32,7 +32,7 @@ void ReportSkippedMesh(std::atomic<bool>& reported, const std::string& meshName,
         std::cerr << "RenderMesh: skipped mesh '" << meshName << "': " << reason << std::endl;
 }
 
-// Creates a buffer that holds a copy of data. Returns false, after logging, if that fails.
+// Creates a buffer that holds a copy of data. If that fails, returns false after logging, with buffer and memory null.
 bool CreateFilledBuffer(const VkBufferUsageFlags usage, const void* data, const VkDeviceSize byteSize, VkBuffer& buffer, VmaAllocation& memory)
 {
     VkBufferCreateInfo bufferInfo = {};
@@ -52,6 +52,9 @@ bool CreateFilledBuffer(const VkBufferUsageFlags usage, const void* data, const 
     if (vmaMapMemory(RenderSys::Vulkan::GetMemoryAllocator(), memory, &mapped) != VK_SUCCESS)
     {
         std::cout << "vkMapMemory() failed" << std::endl;
+        vmaDestroyBuffer(RenderSys::Vulkan::GetMemoryAllocator(), buffer, memory);
+        buffer = VK_NULL_HANDLE;
+        memory = VK_NULL_HANDLE;
         return false;
     }
     std::memcpy(mapped, data, byteSize);
@@ -562,6 +565,13 @@ void VulkanRenderer3D::CreatePipeline(RenderSys::Handedness cameraHandedness)
                                                     RenderSys::GetResourceBindGroupLayout()};
     // The negative viewport undoes Vulkan's Y flip, so only a left-handed camera mirrors the counter-clockwise winding of right-handed data such as glTF
     const VkFrontFace vkFrontFace = cameraHandedness == RenderSys::Handedness::Right ? VK_FRONT_FACE_COUNTER_CLOCKWISE : VK_FRONT_FACE_CLOCKWISE;
+    // Called again: the old pipelines may still be in use by the last frame
+    if (m_pbrRenderPipeline)
+    {
+        vkDeviceWaitIdle(Vulkan::GetDevice());
+        m_pbrRenderPipeline.reset();
+        m_skinnedPbrRenderPipeline.reset();
+    }
     m_pbrRenderPipeline = std::make_unique<RenderSys::Vulkan::PbrRenderPipeline>(m_renderpass, layouts, m_vertexInputLayout, shaderStageInfos, vkFrontFace);
     if (m_pbrRenderPipeline->GetPipeline() == VK_NULL_HANDLE || m_pbrRenderPipeline->GetPipelineLayout() == VK_NULL_HANDLE){
         std::cout << "error: could not create pipeline" << std::endl;
@@ -573,6 +583,8 @@ void VulkanRenderer3D::CreatePipeline(RenderSys::Handedness cameraHandedness)
     {
         m_skinnedPbrRenderPipeline = std::make_unique<RenderSys::Vulkan::PbrRenderPipeline>(
             m_renderpass, layouts, GetSkinnedVertexInputLayout(), GetShaderStages("Skinned-Vertex", "Fragment"), vkFrontFace);
+        if (m_skinnedPbrRenderPipeline->GetPipeline() == VK_NULL_HANDLE)
+            m_skinnedPbrRenderPipeline.reset(); // RenderMesh then skips skinned meshes
     }
 }
 
@@ -666,8 +678,9 @@ void VulkanRenderer3D::CreateSkinVertexBuffer(uint32_t vertexBufferID, const std
     }
     auto& vertexIndexBufferInfo = *vertexIndexBufferInfoIter->second;
     assert(vertexIndexBufferInfo.m_skinVertexBuffer == VK_NULL_HANDLE);
-    CreateFilledBuffer(VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, skinVertices.data(), skinVertices.size() * sizeof(RenderSys::SkinVertex),
-                       vertexIndexBufferInfo.m_skinVertexBuffer, vertexIndexBufferInfo.m_skinVertexBufferMemory);
+    if (!CreateFilledBuffer(VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, skinVertices.data(), skinVertices.size() * sizeof(RenderSys::SkinVertex),
+                            vertexIndexBufferInfo.m_skinVertexBuffer, vertexIndexBufferInfo.m_skinVertexBufferMemory))
+        std::cerr << "SetSkinVertexData: the mesh of vertex buffer " << vertexBufferID << " will be drawn without its skin" << std::endl;
 }
 
 void VulkanRenderer3D::SetClearColor(glm::vec4 clearColor)
@@ -828,11 +841,19 @@ void VulkanRenderer3D::RenderMesh(const RenderSys::MeshComponent& meshComponent,
     }
     const Vulkan::VertexIndexBufferInfo& vertexIndexBufferInfo = *vertexIndexBufferInfoIter->second;
 
+    if (vertexIndexBufferInfo.m_indexCount > 0 && vertexIndexBufferInfo.m_indexBuffer == VK_NULL_HANDLE)
+    {
+        static std::atomic<bool> reported{false};
+        ReportSkippedMesh(reported, meshComponent.m_Name, "its index buffer could not be created");
+        assert(false);
+        return;
+    }
+
     const bool isSkinned = vertexIndexBufferInfo.m_skinVertexBuffer != VK_NULL_HANDLE;
     if (isSkinned && !(shadowPass ? m_skinnedShadowRenderPipeline != nullptr : m_skinnedPbrRenderPipeline != nullptr))
     {
         static std::atomic<bool> reported{false};
-        ReportSkippedMesh(reported, meshComponent.m_Name, "it is skinned, and no Skinned-Vertex (or, for shadows, Skinned-Shadow-Vertex) shader was set");
+        ReportSkippedMesh(reported, meshComponent.m_Name, "it is skinned, and there is no pipeline with a Skinned-Vertex (or, for shadows, Skinned-Shadow-Vertex) shader");
         return;
     }
     VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
@@ -854,10 +875,7 @@ void VulkanRenderer3D::RenderMesh(const RenderSys::MeshComponent& meshComponent,
         vkCmdBindVertexBuffers(m_commandBuffer, 1, 1, &vertexIndexBufferInfo.m_skinVertexBuffer, &offset);
     vkCmdBindVertexBuffers(m_commandBuffer, 0, 1, &vertexIndexBufferInfo.m_vertexBuffer, &offset);
     if (vertexIndexBufferInfo.m_indexCount > 0)
-    {
-        assert(vertexIndexBufferInfo.m_indexBuffer != VK_NULL_HANDLE);
         vkCmdBindIndexBuffer(m_commandBuffer, vertexIndexBufferInfo.m_indexBuffer, offset, VK_INDEX_TYPE_UINT32);
-    }
 
     assert(m_mainBindGroup != VK_NULL_HANDLE);
     for (size_t i = 0; i < mesh->subMeshes.size(); i++)
@@ -1039,6 +1057,8 @@ void VulkanRenderer3D::CreateShadowPipeline(RenderSys::CullMode cullMode)
     {
         m_skinnedShadowRenderPipeline = std::make_unique<Vulkan::ShadowRenderPipeline>(
             m_shadowMap->GetShadowRenderPass(), layouts, GetSkinnedVertexInputLayout(), GetShaderStages("Skinned-Shadow-Vertex", "Shadow-Fragment"), vkCullMode);
+        if (m_skinnedShadowRenderPipeline->GetPipeline() == VK_NULL_HANDLE)
+            m_skinnedShadowRenderPipeline.reset(); // RenderMesh then skips skinned meshes
     }
 }
 

@@ -126,7 +126,7 @@ private:
     std::unordered_map<std::string, VulkanShaderData> m_shaderMap;
 
     std::unique_ptr<Vulkan::PbrRenderPipeline> m_pbrRenderPipeline;
-    std::unique_ptr<Vulkan::PbrRenderPipeline> m_skinnedPbrRenderPipeline; // null without a "Skinned-Vertex" shader
+    std::unique_ptr<Vulkan::PbrRenderPipeline> m_skinnedPbrRenderPipeline; // null without a (working) "Skinned-Vertex" shader
     VkPipeline m_boundPipeline = VK_NULL_HANDLE; // in m_commandBuffer
 
     VkFramebuffer m_frameBuffer = VK_NULL_HANDLE;
@@ -147,7 +147,7 @@ private:
 
     std::shared_ptr<RenderSys::Vulkan::ShadowMap> m_shadowMap;
     std::unique_ptr<Vulkan::ShadowRenderPipeline> m_shadowRenderPipeline;
-    std::unique_ptr<Vulkan::ShadowRenderPipeline> m_skinnedShadowRenderPipeline; // null without a "Skinned-Shadow-Vertex" shader
+    std::unique_ptr<Vulkan::ShadowRenderPipeline> m_skinnedShadowRenderPipeline; // null without a (working) "Skinned-Shadow-Vertex" shader
     float m_shadowDepthBiasConstant = 0.0f;
     float m_shadowDepthBiasSlope = 0.0f;
     // The shadow map's depth as greyscale for ImGui::Image, through a plain (non-compare) sampler.

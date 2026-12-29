@@ -345,12 +345,23 @@ void GLTFModel::loadSkins()
     if (m_gltfModel->skins.empty())
         return;
 
+    // glTF does not allow a skin without joints, or joints that are not nodes, but tinygltf does not check that
+    const auto isUsable = [&nodes](const tinygltf::Skin& gltfSkin)
+    {
+        return !gltfSkin.joints.empty() && std::all_of(gltfSkin.joints.begin(), gltfSkin.joints.end(),
+            [&nodes](const int joint) { return joint >= 0 && static_cast<size_t>(joint) < nodes.size(); });
+    };
+
     // The skeleton's joints: the joints of every skin, and every node above them, since those move the joints too
     std::vector<bool> isJoint(nodes.size(), false);
     for (const auto& gltfSkin : m_gltfModel->skins)
+    {
+        if (!isUsable(gltfSkin))
+            continue;
         for (const int joint : gltfSkin.joints)
             for (int node = joint; node != -1 && !isJoint[node]; node = m_nodeParents[node])
                 isJoint[node] = true;
+    }
 
     // Depth first from the top nodes, so a joint's parent comes before it
     m_skeleton = std::make_shared<Skeleton>();
@@ -372,6 +383,12 @@ void GLTFModel::loadSkins()
 
     for (const auto& gltfSkin : m_gltfModel->skins)
     {
+        if (!isUsable(gltfSkin))
+        {
+            std::cerr << "GLTFModel: skin " << m_skins.size() << " has no joints, or invalid ones, so its meshes are loaded without a skin" << std::endl;
+            m_skins.push_back(nullptr); // keeps the index of the skins after it
+            continue;
+        }
         auto skin = std::make_shared<Skin>();
         skin->m_skeleton = m_skeleton;
         for (const int joint : gltfSkin.joints)
@@ -414,13 +431,18 @@ void GLTFModel::loadSkinAttributes(const tinygltf::Primitive& primitive, const S
     for (size_t v = 0; v < vertexCount; v++)
     {
         ModelVertex& vert = meshData.vertices[vertexStart + v];
-        vert.joint0 = glm::uvec4(glm::make_vec4(&joints[4 * v]));
         vert.weight0 = glm::make_vec4(&weights[4 * v]);
         for (int i = 0; i < 4; i++)
         {
-            if (vert.joint0[i] >= skin.GetJointCount())
+            // Checked as a float: converting a negative, NaN or too large one to an integer is undefined
+            const float joint = joints[4 * v + i];
+            if (joint >= 0.0f && joint < static_cast<float>(skin.GetJointCount()))
             {
-                // The shader would read past this instance's joint matrices
+                vert.joint0[i] = static_cast<uint32_t>(joint);
+            }
+            else
+            {
+                // The shader would read outside this instance's joint matrices
                 invalidJoints += vert.weight0[i] != 0.0f;
                 vert.joint0[i] = 0;
                 vert.weight0[i] = 0.0f;
@@ -459,7 +481,8 @@ void GLTFModel::loadAnimations()
         for (const tinygltf::AnimationChannel& gltfChannel : gltfAnimation.channels)
         {
             // Channels that target other nodes (e.g. a prop or a camera) or morph weights are skipped
-            if (gltfChannel.target_node < 0 || m_nodeToJoint[gltfChannel.target_node] == -1)
+            if (gltfChannel.target_node < 0 || static_cast<size_t>(gltfChannel.target_node) >= m_nodeToJoint.size() ||
+                m_nodeToJoint[gltfChannel.target_node] == -1)
                 continue;
             AnimationClip::Channel channel;
             channel.m_joint = static_cast<uint32_t>(m_nodeToJoint[gltfChannel.target_node]);
