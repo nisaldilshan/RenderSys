@@ -2,6 +2,7 @@
 
 #include <cstring>
 #include <iostream>
+#include <numeric>
 
 // tinygltf decodes images with a private copy of stb_image, as Texture.cpp does
 #define STB_IMAGE_STATIC
@@ -17,6 +18,7 @@
 #include <RenderSys/MaterialFeatures.h>
 #include "Skeleton.h"
 #include "Animation.h"
+#include "TangentGenerator.h"
 
 namespace RenderSys
 {
@@ -120,6 +122,51 @@ static glm::vec2 readTexCoord(const unsigned char* element, int componentType)
     return glm::vec2(0.0f);
 }
 
+// Whether the primitive is normal-mapped but leaves its tangents to the loader (glTF 2.0, meshes)
+static bool needsTangents(const tinygltf::Primitive& primitive, const tinygltf::Model& model)
+{
+    const auto has = [&](const char* attribute) { return primitive.attributes.find(attribute) != primitive.attributes.end(); };
+    const bool hasNormalMap = primitive.material > -1 && primitive.material < static_cast<int>(model.materials.size()) &&
+                              model.materials[primitive.material].normalTexture.index != -1;
+    const bool isTriangleList = primitive.mode == TINYGLTF_MODE_TRIANGLES || primitive.mode == -1; // -1: not set, so triangles
+    return hasNormalMap && isTriangleList && !has("TANGENT") && has("NORMAL") && has("TEXCOORD_0");
+}
+
+void GLTFModel::generateTangents(const tinygltf::Primitive& primitive, MeshData& meshData, size_t vertexStart, size_t indexStart)
+{
+    const size_t vertexCount = meshData.vertices.size() - vertexStart;
+    // From TEXCOORD_0 whatever normalTexture.texCoord says, because that is the set the shaders sample every texture with
+    std::vector<uint32_t> copiedFrom;
+    bool generated = false;
+    if (primitive.indices > -1)
+    {
+        generated = GenerateTangents(meshData.vertices, meshData.indices, indexStart, &copiedFrom);
+    }
+    else
+    {
+        // Each vertex belongs to one triangle, so none is copied and the primitive can stay without indices
+        std::vector<uint32_t> indices(vertexCount);
+        std::iota(indices.begin(), indices.end(), static_cast<uint32_t>(vertexStart));
+        generated = GenerateTangents(meshData.vertices, indices);
+    }
+    if (!generated)
+    {
+        std::cerr << "GLTFModel: a primitive is not a valid triangle list, so it gets no tangents and its normal map does not show" << std::endl;
+        return;
+    }
+
+    // applyVertexSkinning pairs m_jointVec and m_weightVec, which hold the first primitive of the first mesh, with the
+    // vertices by index. The size tells whether another node that uses the mesh has added the copies already.
+    if (&primitive == &m_gltfModel->meshes.at(0).primitives.at(0) && m_jointVec.size() == vertexCount && m_weightVec.size() == vertexCount)
+    {
+        for (const uint32_t vertex : copiedFrom)
+        {
+            m_jointVec.push_back(glm::tvec4<uint16_t>(m_jointVec[vertex - vertexStart]));
+            m_weightVec.push_back(glm::vec4(m_weightVec[vertex - vertexStart]));
+        }
+    }
+}
+
 RenderSys::SubMesh GLTFModel::loadPrimitive(const tinygltf::Primitive &primitive, std::shared_ptr<MeshData> modelData, const uint32_t indexCount)
 {
     assert(primitive.attributes.find("POSITION") != primitive.attributes.end()); // position is mandatory
@@ -186,10 +233,9 @@ RenderSys::SubMesh GLTFModel::loadPrimitive(const tinygltf::Primitive &primitive
     }
 
     RenderSys::SubMesh prim;
-    prim.m_VertexCount = vertexCount;
+    const uint32_t indexStart = modelData->indices.size();
     if (primitive.indices > -1)
     {
-        const uint32_t indexStart = modelData->indices.size();
         prim.m_FirstIndex = indexCount + indexStart;
         
         const tinygltf::Accessor &accessor = m_gltfModel->accessors[primitive.indices];
@@ -231,6 +277,12 @@ RenderSys::SubMesh GLTFModel::loadPrimitive(const tinygltf::Primitive &primitive
         }
     }
 
+    if (needsTangents(primitive, *m_gltfModel))
+    {
+        generateTangents(primitive, *modelData, vertexStart, indexStart);
+    }
+
+    prim.m_VertexCount = static_cast<uint32_t>(modelData->vertices.size()) - vertexStart; // with any that generateTangents added
     prim.m_Material = createMaterial(primitive.material);
     return prim;
 }
