@@ -45,6 +45,10 @@ vec3 fresnelSchlick(float cosTheta, vec3 F0)
 vec3 getNormalFromNormalMaps(vec3 texNormal, vec3 in_normal, vec4 in_tangent)
 {
 	vec3 N = normalize(in_normal);
+	// A mesh without tangents has zeros here. Normalizing them gives NaN, which is drawn black.
+	if (in_tangent.xyz == vec3(0.0))
+		return N;
+
 	vec3 T = normalize(in_tangent.xyz);
 	vec3 B = normalize(cross(N, T)) * in_tangent.w;
 	mat3 TBN = mat3(T, B, N);
