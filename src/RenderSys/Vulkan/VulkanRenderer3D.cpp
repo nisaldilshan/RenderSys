@@ -547,7 +547,7 @@ std::vector<VkPipelineShaderStageCreateInfo> VulkanRenderer3D::GetShaderStages(c
 
 Vulkan::VertexInputLayout VulkanRenderer3D::GetSkinnedVertexInputLayout() const
 {
-    // Locations 5 and 6 are in_joints and in_weights in instance-transform.glsl
+    // Locations 5 and 6 are in_joints and in_weights in skin-transform.glsl
     Vulkan::VertexInputLayout layout = m_vertexInputLayout;
     layout.m_vertexBindingDescs.push_back({1, sizeof(RenderSys::SkinVertex), VK_VERTEX_INPUT_RATE_VERTEX});
     layout.m_vertexAttribDescs.push_back({5, 1, VK_FORMAT_R16G16B16A16_UINT, offsetof(RenderSys::SkinVertex, joints)});

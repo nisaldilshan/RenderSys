@@ -48,8 +48,8 @@ public:
     void SetIndexBufferData(uint32_t vertexBufferID, const std::vector<uint32_t>& bufferData);
     // Makes the mesh of this vertex buffer a skinned one: one SkinVertex per vertex, from
     // MeshData::getSkinVerticesForRenderer(). RenderMesh and ShadowPass then draw it with the "Skinned-Vertex" and
-    // "Skinned-Shadow-Vertex" shaders, which are the "Vertex" and "Shadow-Vertex" ones compiled with SKINNED defined
-    // (see instance-transform.glsl). Set them before CreatePipeline and CreateShadowPipeline.
+    // "Skinned-Shadow-Vertex" shaders instead of "Vertex" and "Shadow-Vertex" (see skin-transform.glsl). Set them
+    // before CreatePipeline and CreateShadowPipeline.
     void SetSkinVertexData(uint32_t vertexBufferID, const std::vector<SkinVertex>& skinVertices);
     void CreatePipeline(Handedness cameraHandedness = Handedness::Left);
     void CreateBindGroup(const std::vector<RenderSys::BindGroupLayoutEntry>& bindGroupLayoutEntries);

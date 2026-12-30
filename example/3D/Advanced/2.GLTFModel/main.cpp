@@ -71,8 +71,11 @@ public:
 
 		if (Walnut::RenderingBackend::GetBackend() == Walnut::RenderingBackend::BACKEND::Vulkan)
 		{
+			// Meshes with a skin have a vertex shader of their own, which follows the pose of their instance
+			for (const auto& [shaderName, fileName] : {std::pair{"Vertex", "instanced-vertex.glsl"},
+			                                           std::pair{"Skinned-Vertex", "instanced-skinned-vertex.glsl"}})
 			{
-				std::ifstream file(std::string(RESOURCE_DIR) + "/Shaders/instanced-vertex.glsl", std::ios::binary);
+				std::ifstream file(std::string(RESOURCE_DIR) + "/Shaders/" + fileName, std::ios::binary);
 				std::vector<char> content((std::istreambuf_iterator<char>(file)),
 											std::istreambuf_iterator<char>());
 
@@ -80,19 +83,11 @@ public:
 					std::cerr << "Unable to open file." << std::endl;
 					assert(false);
 				}
-				RenderSys::Shader vertexShader("Vertex", std::string(content.data(), content.size()));
+				RenderSys::Shader vertexShader(shaderName, std::string(content.data(), content.size()));
 				vertexShader.type = RenderSys::ShaderType::SPIRV;
 				vertexShader.stage = RenderSys::ShaderStage::Vertex;
 				vertexShader.SetIncludeDirectory(std::string(RESOURCE_DIR) + "/Shaders");
 				m_renderer->SetShader(vertexShader);
-
-				// The same shader for meshes with a skin, which follow the pose of their instance
-				RenderSys::Shader skinnedVertexShader("Skinned-Vertex", std::string(content.data(), content.size()));
-				skinnedVertexShader.type = RenderSys::ShaderType::SPIRV;
-				skinnedVertexShader.stage = RenderSys::ShaderStage::Vertex;
-				skinnedVertexShader.SetIncludeDirectory(std::string(RESOURCE_DIR) + "/Shaders");
-				skinnedVertexShader.AddMacroDefinition("SKINNED");
-				m_renderer->SetShader(skinnedVertexShader);
 			}
 
 			{

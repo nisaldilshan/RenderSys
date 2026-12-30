@@ -9,7 +9,7 @@ std::vector<VkDescriptorSetLayoutBinding> GetResourceBindGroupBindings()
     static std::vector<VkDescriptorSetLayoutBinding> resourceBindGroupBindings
     {
         VkDescriptorSetLayoutBinding{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr}, // InstanceData per instance
-        // Joint matrices. Only skinned meshes have them, and only the SKINNED shaders may read them: the binding of
+        // Joint matrices. Only skinned meshes have them, and only the skinned shaders may read them: the binding of
         // any other mesh is left unwritten.
         VkDescriptorSetLayoutBinding{1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr}
     };

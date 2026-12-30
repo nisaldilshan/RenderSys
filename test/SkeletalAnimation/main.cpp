@@ -1,9 +1,9 @@
 // Checks skeletal animation from the glTF file to the pixels. A small skinned model is written to a temporary file,
-// loaded, instanced 70 times and copied 4 times, and drawn with the shader the examples use (instanced-vertex.glsl,
-// also compiled with SKINNED). Every instance plays its own clip, time and speed. Each frame is read back and compared,
-// pixel by pixel, with the same model evaluated here on the CPU: the poses are written out by hand from the glTF
-// specification and share no code with the engine. A pixel's colour is the normal of the surface, so positions and
-// normals are both checked. All instances of a mesh must be drawn by a single call.
+// loaded, instanced 70 times and copied 4 times, and drawn with the shaders the examples use (instanced-vertex.glsl
+// and instanced-skinned-vertex.glsl). Every instance plays its own clip, time and speed. Each frame is read back and
+// compared, pixel by pixel, with the same model evaluated here on the CPU: the poses are written out by hand from the
+// glTF specification and share no code with the engine. A pixel's colour is the normal of the surface, so positions
+// and normals are both checked. All instances of a mesh must be drawn by a single call.
 //
 // The model covers what a loader or shader gets wrong easily: a scaled, rotated node above the joints, a node between
 // two joints that no skin uses, a skin whose joints are not in hierarchy order, a skin without inverse bind matrices,
@@ -528,7 +528,7 @@ bool CheckImage(const std::vector<uint8_t>& image, const ExpectedImage& expected
 
 // ---- The engine ----------------------------------------------------------------------------------------------------
 
-struct Uniforms // must match UniformBufferObject in instanced-vertex.glsl
+struct Uniforms // must match UniformBufferObject in instanced-vertex.glsl and instanced-skinned-vertex.glsl
 {
     glm::mat4 projectionMatrix;
     glm::mat4 viewMatrix;
@@ -546,16 +546,15 @@ const char* kFragmentShader = R"(
 void SetShaders(RenderSys::Renderer3D& renderer)
 {
     const std::string shaderDir = std::string(RESOURCE_DIR) + "/Shaders";
-    std::ifstream file(shaderDir + "/instanced-vertex.glsl", std::ios::binary);
-    const std::string source((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-    for (const char* name : {"Vertex", "Skinned-Vertex"})
+    for (const auto& [name, fileName] : {std::pair{"Vertex", "/instanced-vertex.glsl"},
+                                         std::pair{"Skinned-Vertex", "/instanced-skinned-vertex.glsl"}})
     {
+        std::ifstream file(shaderDir + fileName, std::ios::binary);
+        const std::string source((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
         RenderSys::Shader shader(name, source);
         shader.type = RenderSys::ShaderType::SPIRV;
         shader.stage = RenderSys::ShaderStage::Vertex;
         shader.SetIncludeDirectory(shaderDir);
-        if (std::string(name) == "Skinned-Vertex")
-            shader.AddMacroDefinition("SKINNED");
         renderer.SetShader(shader);
     }
     RenderSys::Shader fragmentShader("Fragment", kFragmentShader);

@@ -116,8 +116,6 @@ std::vector<uint32_t> compile_file(const std::string &name,
 
     // Like -DMY_DEFINE=1
     options.AddMacroDefinition("MY_DEFINE", "1");
-    for (const auto& macro : shader.GetMacroDefinitions())
-        options.AddMacroDefinition(macro);
     if (optimize)
         options.SetOptimizationLevel(shaderc_optimization_level_size);
 

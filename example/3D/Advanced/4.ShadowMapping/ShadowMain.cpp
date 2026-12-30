@@ -479,7 +479,7 @@ private:
 		return true;
 	}
 
-	void loadShader(const std::string& fileName, const std::string& shaderName, RenderSys::ShaderStage stage, bool skinned = false)
+	void loadShader(const std::string& fileName, const std::string& shaderName, RenderSys::ShaderStage stage)
 	{
 		const auto shaderDir = std::filesystem::path(SHADER_DIR).string();
 		assert(!shaderDir.empty());
@@ -496,8 +496,6 @@ private:
 		shader.type = RenderSys::ShaderType::SPIRV;
 		shader.stage = stage;
 		shader.SetIncludeDirectory(std::string(RESOURCE_DIR) + "/Shaders");
-		if (skinned)
-			shader.AddMacroDefinition("SKINNED"); // for meshes with a skin, see instance-transform.glsl
 		m_renderer->SetShader(shader);
 	}
 
@@ -509,10 +507,10 @@ private:
 			return;
 		}
 		loadShader("ShadowMain-vert.glsl", "Vertex", RenderSys::ShaderStage::Vertex);
-		loadShader("ShadowMain-vert.glsl", "Skinned-Vertex", RenderSys::ShaderStage::Vertex, true);
+		loadShader("ShadowMain-skinned-vert.glsl", "Skinned-Vertex", RenderSys::ShaderStage::Vertex);
 		loadShader("ShadowMain-frag.glsl", "Fragment", RenderSys::ShaderStage::Fragment);
 		loadShader("shadow-vert.glsl", "Shadow-Vertex", RenderSys::ShaderStage::Vertex);
-		loadShader("shadow-vert.glsl", "Skinned-Shadow-Vertex", RenderSys::ShaderStage::Vertex, true);
+		loadShader("shadow-skinned-vert.glsl", "Skinned-Shadow-Vertex", RenderSys::ShaderStage::Vertex);
 		loadShader("shadow-frag.glsl", "Shadow-Fragment", RenderSys::ShaderStage::Fragment);
 	}
 
