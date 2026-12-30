@@ -1,9 +1,8 @@
 #include "VulkanPbrRenderPipeline.h"
 
-#include <RenderSys/Material.h>
-#include <RenderSys/MaterialFeatures.h>
 #include <RenderSys/Vulkan/Pipeline/VulkanPipeline.h>
 
+#include <cassert>
 #include <vector>
 #include <iostream>
 
@@ -12,13 +11,12 @@ namespace RenderSys {
 namespace Vulkan {
 
 PbrRenderPipeline::PbrRenderPipeline(VkRenderPass renderPass,
-    std::vector<VkDescriptorSetLayout> &descriptorSetLayouts,
+    VkPipelineLayout pipelineLayout,
     const Vulkan::VertexInputLayout& vertexInputLayout, 
     const std::vector<VkPipelineShaderStageCreateInfo>& shaderStageInfos,
     VkFrontFace frontFace)
 {
-    CreatePipelineLayout(descriptorSetLayouts);
-    CreatePipeline(renderPass, vertexInputLayout, shaderStageInfos, frontFace);
+    CreatePipeline(renderPass, pipelineLayout, vertexInputLayout, shaderStageInfos, frontFace);
 }
 
 PbrRenderPipeline::~PbrRenderPipeline() 
@@ -28,40 +26,12 @@ PbrRenderPipeline::~PbrRenderPipeline()
         vkDestroyPipeline(Vulkan::GetDevice(), m_Pipeline, nullptr);
         m_Pipeline = VK_NULL_HANDLE;
     }
-
-    if (m_PipelineLayout)
-    {
-        vkDestroyPipelineLayout(Vulkan::GetDevice(), m_PipelineLayout, nullptr);
-        m_PipelineLayout = VK_NULL_HANDLE;
-    }
 }
 
-void PbrRenderPipeline::CreatePipelineLayout(const std::vector<VkDescriptorSetLayout> &descriptorSetLayouts)
-{
-    VkPushConstantRange pushConstantRange{};
-    pushConstantRange.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-    pushConstantRange.offset = 0;
-    pushConstantRange.size = sizeof(RenderSys::MaterialProperties);
-
-    std::array<VkPushConstantRange, 1> pushConstantRanges = {pushConstantRange};
-
-    VkPipelineLayoutCreateInfo pipelineLayoutInfo{};
-    pipelineLayoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-    pipelineLayoutInfo.setLayoutCount = static_cast<uint32_t>(descriptorSetLayouts.size());
-    pipelineLayoutInfo.pSetLayouts = descriptorSetLayouts.data();
-    pipelineLayoutInfo.pushConstantRangeCount = pushConstantRanges.size();
-    pipelineLayoutInfo.pPushConstantRanges = pushConstantRanges.data();
-    auto result = vkCreatePipelineLayout(Vulkan::GetDevice(), &pipelineLayoutInfo, nullptr, &m_PipelineLayout);
-    if (result != VK_SUCCESS)
-    {
-        Vulkan::CheckVkResult(result);
-    }
-}
-
-void PbrRenderPipeline::CreatePipeline(VkRenderPass renderPass, const Vulkan::VertexInputLayout &vertexInputLayout,
+void PbrRenderPipeline::CreatePipeline(VkRenderPass renderPass, VkPipelineLayout pipelineLayout, const Vulkan::VertexInputLayout &vertexInputLayout,
                                        const std::vector<VkPipelineShaderStageCreateInfo> &shaderStageInfos, VkFrontFace frontFace)
 {
-    assert(m_PipelineLayout != VK_NULL_HANDLE);
+    assert(pipelineLayout != VK_NULL_HANDLE);
 
     std::cout << "Creating render pipeline..." << std::endl;
     VkPipelineVertexInputStateCreateInfo vertexInputInfo{};
@@ -143,7 +113,7 @@ void PbrRenderPipeline::CreatePipeline(VkRenderPass renderPass, const Vulkan::Ve
     pipelineCreateInfo.pColorBlendState = &colorBlendingInfo;
     pipelineCreateInfo.pDepthStencilState = &depthStencilInfo;
     pipelineCreateInfo.pDynamicState = &dynStatesInfo;
-    pipelineCreateInfo.layout = m_PipelineLayout;
+    pipelineCreateInfo.layout = pipelineLayout;
     pipelineCreateInfo.renderPass = renderPass;
     pipelineCreateInfo.subpass = 0;
     pipelineCreateInfo.basePipelineHandle = VK_NULL_HANDLE;

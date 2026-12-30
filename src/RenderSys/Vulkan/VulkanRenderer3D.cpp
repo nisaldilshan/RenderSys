@@ -261,6 +261,12 @@ void VulkanRenderer3D::DestroyBindGroup()
         m_bindGroupPool = VK_NULL_HANDLE;
     }
 
+    if (m_pipelineLayout)
+    {
+        vkDestroyPipelineLayout(Vulkan::GetDevice(), m_pipelineLayout, nullptr);
+        m_pipelineLayout = VK_NULL_HANDLE;
+    }
+
     if (m_mainBindGroupLayout)
     {
         vkDestroyDescriptorSetLayout(Vulkan::GetDevice(), m_mainBindGroupLayout, nullptr);
@@ -352,6 +358,7 @@ void VulkanRenderer3D::CreateBindGroup(const std::vector<RenderSys::BindGroupLay
     if (vkCreateDescriptorSetLayout(Vulkan::GetDevice(), &layoutInfo, nullptr, &m_mainBindGroupLayout) != VK_SUCCESS) {
         throw std::runtime_error("failed to create descriptor set layout!");
     }
+    CreatePipelineLayout();
 
     std::vector<VkDescriptorPoolSize> poolSizes;
     poolSizes.reserve(descriptorTypeCountMap.size());
@@ -555,14 +562,33 @@ Vulkan::VertexInputLayout VulkanRenderer3D::GetSkinnedVertexInputLayout() const
     return layout;
 }
 
+void VulkanRenderer3D::CreatePipelineLayout()
+{
+    const std::array<VkDescriptorSetLayout, 3> descriptorSetLayouts{m_mainBindGroupLayout,
+                                                                    RenderSys::GetMaterialBindGroupLayout(),
+                                                                    RenderSys::GetResourceBindGroupLayout()};
+    // The shadow pass needs the material properties too, for alpha-masked materials
+    VkPushConstantRange pushConstantRange{};
+    pushConstantRange.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    pushConstantRange.offset = 0;
+    pushConstantRange.size = sizeof(RenderSys::MaterialProperties);
+
+    VkPipelineLayoutCreateInfo pipelineLayoutInfo{};
+    pipelineLayoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    pipelineLayoutInfo.setLayoutCount = static_cast<uint32_t>(descriptorSetLayouts.size());
+    pipelineLayoutInfo.pSetLayouts = descriptorSetLayouts.data();
+    pipelineLayoutInfo.pushConstantRangeCount = 1;
+    pipelineLayoutInfo.pPushConstantRanges = &pushConstantRange;
+    if (vkCreatePipelineLayout(Vulkan::GetDevice(), &pipelineLayoutInfo, nullptr, &m_pipelineLayout) != VK_SUCCESS) {
+        throw std::runtime_error("failed to create pipeline layout!");
+    }
+}
+
 void VulkanRenderer3D::CreatePipeline(RenderSys::Handedness cameraHandedness)
 {
     const auto shaderStageInfos = GetShaderStages("Vertex", "Fragment");
     if (shaderStageInfos.empty())
         return;
-    std::vector<VkDescriptorSetLayout> layouts{m_mainBindGroupLayout, 
-                                                    RenderSys::GetMaterialBindGroupLayout(),
-                                                    RenderSys::GetResourceBindGroupLayout()};
     // The negative viewport undoes Vulkan's Y flip, so only a left-handed camera mirrors the counter-clockwise winding of right-handed data such as glTF
     const VkFrontFace vkFrontFace = cameraHandedness == RenderSys::Handedness::Right ? VK_FRONT_FACE_COUNTER_CLOCKWISE : VK_FRONT_FACE_CLOCKWISE;
     // Called again: the old pipelines may still be in use by the last frame
@@ -572,8 +598,8 @@ void VulkanRenderer3D::CreatePipeline(RenderSys::Handedness cameraHandedness)
         m_pbrRenderPipeline.reset();
         m_skinnedPbrRenderPipeline.reset();
     }
-    m_pbrRenderPipeline = std::make_unique<RenderSys::Vulkan::PbrRenderPipeline>(m_renderpass, layouts, m_vertexInputLayout, shaderStageInfos, vkFrontFace);
-    if (m_pbrRenderPipeline->GetPipeline() == VK_NULL_HANDLE || m_pbrRenderPipeline->GetPipelineLayout() == VK_NULL_HANDLE){
+    m_pbrRenderPipeline = std::make_unique<RenderSys::Vulkan::PbrRenderPipeline>(m_renderpass, m_pipelineLayout, m_vertexInputLayout, shaderStageInfos, vkFrontFace);
+    if (m_pbrRenderPipeline->GetPipeline() == VK_NULL_HANDLE){
         std::cout << "error: could not create pipeline" << std::endl;
         assert(false);
         return;
@@ -582,7 +608,7 @@ void VulkanRenderer3D::CreatePipeline(RenderSys::Handedness cameraHandedness)
     if (m_shaderMap.count("Skinned-Vertex"))
     {
         m_skinnedPbrRenderPipeline = std::make_unique<RenderSys::Vulkan::PbrRenderPipeline>(
-            m_renderpass, layouts, GetSkinnedVertexInputLayout(), GetShaderStages("Skinned-Vertex", "Fragment"), vkFrontFace);
+            m_renderpass, m_pipelineLayout, GetSkinnedVertexInputLayout(), GetShaderStages("Skinned-Vertex", "Fragment"), vkFrontFace);
         if (m_skinnedPbrRenderPipeline->GetPipeline() == VK_NULL_HANDLE)
             m_skinnedPbrRenderPipeline.reset(); // RenderMesh then skips skinned meshes
     }
@@ -789,7 +815,7 @@ void VulkanRenderer3D::RenderIndexed()
 {
     if (m_mainBindGroup)
     {
-        vkCmdBindDescriptorSets(m_commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pbrRenderPipeline->GetPipelineLayout(), 0
+        vkCmdBindDescriptorSets(m_commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipelineLayout, 0
                                     , 1, &m_mainBindGroup, 0, nullptr);
     }
 
@@ -856,19 +882,10 @@ void VulkanRenderer3D::RenderMesh(const RenderSys::MeshComponent& meshComponent,
         ReportSkippedMesh(reported, meshComponent.m_Name, "it is skinned, and there is no pipeline with a Skinned-Vertex (or, for shadows, Skinned-Shadow-Vertex) shader");
         return;
     }
-    VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
     if (shadowPass)
-    {
-        const auto& pipeline = isSkinned ? m_skinnedShadowRenderPipeline : m_shadowRenderPipeline;
-        BindPipeline(pipeline->GetPipeline());
-        pipelineLayout = pipeline->GetPipelineLayout();
-    }
+        BindPipeline((isSkinned ? m_skinnedShadowRenderPipeline : m_shadowRenderPipeline)->GetPipeline());
     else
-    {
-        const auto& pipeline = isSkinned ? m_skinnedPbrRenderPipeline : m_pbrRenderPipeline;
-        BindPipeline(pipeline->GetPipeline());
-        pipelineLayout = pipeline->GetPipelineLayout();
-    }
+        BindPipeline((isSkinned ? m_skinnedPbrRenderPipeline : m_pbrRenderPipeline)->GetPipeline());
 
     VkDeviceSize offset = 0;
     if (isSkinned)
@@ -904,12 +921,12 @@ void VulkanRenderer3D::RenderMesh(const RenderSys::MeshComponent& meshComponent,
             assert(false);
             continue;
         }
-        RenderSubMesh(subMesh, *resource, vertexIndexBufferInfo, meshComponent.m_FirstInstance, instanceCount, pipelineLayout);
+        RenderSubMesh(subMesh, *resource, vertexIndexBufferInfo, meshComponent.m_FirstInstance, instanceCount);
     }
 }
 
 void VulkanRenderer3D::RenderSubMesh(const RenderSys::SubMesh& subMesh, const RenderSys::Resource& resource, const Vulkan::VertexIndexBufferInfo& vertexIndexBufferInfo,
-                                     const uint32_t firstInstance, const uint32_t instanceCount, VkPipelineLayout pipelineLayout)
+                                     const uint32_t firstInstance, const uint32_t instanceCount)
 {
     auto materialBindGroup = subMesh.m_Material->GetDescriptor()->GetPlatformDescriptor()->m_bindGroup;
     assert(materialBindGroup != VK_NULL_HANDLE);
@@ -917,10 +934,10 @@ void VulkanRenderer3D::RenderSubMesh(const RenderSys::SubMesh& subMesh, const Re
     assert(resourceBindGroup != VK_NULL_HANDLE);
     const std::array<VkDescriptorSet, 3> descriptorsets{m_mainBindGroup, materialBindGroup, resourceBindGroup};
 
-    vkCmdBindDescriptorSets(m_commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0
+    vkCmdBindDescriptorSets(m_commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipelineLayout, 0
                                 , static_cast<uint32_t>(descriptorsets.size()), descriptorsets.data()
                                 , 0, nullptr);
-    vkCmdPushConstants(m_commandBuffer, pipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 
+    vkCmdPushConstants(m_commandBuffer, m_pipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 
                     sizeof(RenderSys::MaterialProperties), &subMesh.m_Material->GetMaterialProperties());
 
     if (vertexIndexBufferInfo.m_indexCount > 0)
@@ -1034,10 +1051,6 @@ void VulkanRenderer3D::CreateShadowPipeline(RenderSys::CullMode cullMode)
     if (shaderStageInfos.empty())
         return;
 
-    std::vector<VkDescriptorSetLayout> layouts{m_mainBindGroupLayout,
-                                                RenderSys::GetMaterialBindGroupLayout(),
-                                                RenderSys::GetResourceBindGroupLayout()};
-
     VkCullModeFlags vkCullMode = VK_CULL_MODE_NONE;
     if (cullMode == RenderSys::CullMode::Front)
         vkCullMode = VK_CULL_MODE_FRONT_BIT;
@@ -1052,11 +1065,11 @@ void VulkanRenderer3D::CreateShadowPipeline(RenderSys::CullMode cullMode)
         m_skinnedShadowRenderPipeline.reset();
     }
     m_shadowRenderPipeline = std::make_unique<Vulkan::ShadowRenderPipeline>(
-        m_shadowMap->GetShadowRenderPass(), layouts, m_vertexInputLayout, shaderStageInfos, vkCullMode);
+        m_shadowMap->GetShadowRenderPass(), m_pipelineLayout, m_vertexInputLayout, shaderStageInfos, vkCullMode);
     if (m_shaderMap.count("Skinned-Shadow-Vertex"))
     {
         m_skinnedShadowRenderPipeline = std::make_unique<Vulkan::ShadowRenderPipeline>(
-            m_shadowMap->GetShadowRenderPass(), layouts, GetSkinnedVertexInputLayout(), GetShaderStages("Skinned-Shadow-Vertex", "Shadow-Fragment"), vkCullMode);
+            m_shadowMap->GetShadowRenderPass(), m_pipelineLayout, GetSkinnedVertexInputLayout(), GetShaderStages("Skinned-Shadow-Vertex", "Shadow-Fragment"), vkCullMode);
         if (m_skinnedShadowRenderPipeline->GetPipeline() == VK_NULL_HANDLE)
             m_skinnedShadowRenderPipeline.reset(); // RenderMesh then skips skinned meshes
     }
