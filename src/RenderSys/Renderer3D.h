@@ -64,7 +64,8 @@ public:
     void EndFrame();
     // Draws instanceCount instances of every submesh, from slot meshComponent.m_FirstInstance of the entity's instance
     // buffer. Pass the entity's InstanceTagComponent::GetInstanceCount(). The count is per entity, so it is not kept on
-    // the Mesh, which copies and instances share. A mesh without an instance binding is skipped.
+    // the Mesh, which copies and instances share. A mesh without an instance binding is skipped, and so is a skinned one
+    // that Scene::Update has not given its joint matrices yet.
     void RenderMesh(const RenderSys::MeshComponent& meshComponent, uint32_t instanceCount);
     void BeginRenderPass();
     void EndRenderPass();

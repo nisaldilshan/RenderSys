@@ -32,6 +32,12 @@ void WebGPUBuffer::WriteToBuffer(const void *data)
     std::memcpy(m_mapped, data, 100);
 }
 
+void WebGPUBuffer::WriteToBuffer(const void *data, size_t byteSize)
+{
+    assert(m_mapped != nullptr);
+    std::memcpy(m_mapped, data, byteSize);
+}
+
 bool WebGPUBuffer::Flush()
 {
     return false;

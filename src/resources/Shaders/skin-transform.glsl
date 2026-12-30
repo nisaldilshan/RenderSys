@@ -3,6 +3,7 @@
 // other meshes have neither the joint buffer nor the two vertex attributes.
 #include "instance-transform.glsl"
 
+// The matrices of all skinned instances in the scene (RenderSys::JointMatrixBuffer)
 layout(std430, set = 2, binding = 1) readonly buffer JointBuffer
 {
     mat4 m_JointMatrices[];

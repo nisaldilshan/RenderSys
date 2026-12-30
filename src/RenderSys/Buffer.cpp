@@ -34,6 +34,12 @@ void Buffer::WriteToBuffer(const void *data)
     m_platformBuffer->WriteToBuffer(data);
 }
 
+void Buffer::WriteToBuffer(const void *data, size_t byteSize)
+{
+    assert(data != nullptr);
+    m_platformBuffer->WriteToBuffer(data, byteSize);
+}
+
 bool Buffer::Flush()
 {
     return false;

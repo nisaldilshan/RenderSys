@@ -32,6 +32,7 @@ add_library (RenderSys3D STATIC
                 src/RenderSys/Material.cpp
                 src/RenderSys/Resource.cpp
                 src/RenderSys/InstanceBuffer.cpp
+                src/RenderSys/JointMatrixBuffer.cpp
                 src/RenderSys/Scene/GLTFModel.cpp
                 src/RenderSys/Scene/Model.cpp
                 src/RenderSys/Scene/Scene.cpp
@@ -170,6 +171,7 @@ target_sources(RenderSys3D
                         src/RenderSys/Components/InstancePartsComponent.h
                         src/RenderSys/Components/AnimationComponents.h
                         src/RenderSys/InstanceBuffer.h
+                        src/RenderSys/JointMatrixBuffer.h
                 )
 target_sources(ComputeSys 
                 PUBLIC FILE_SET renderSysFileSet 

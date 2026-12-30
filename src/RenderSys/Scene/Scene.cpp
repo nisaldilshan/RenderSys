@@ -1,4 +1,5 @@
 #include "Scene.h"
+#include <RenderSys/JointMatrixBuffer.h>
 #include <RenderSys/Resource.h>
 #include <RenderSys/Components/TagAndIDComponents.h>
 #include <RenderSys/Components/MeshComponent.h>
@@ -28,29 +29,11 @@ std::string IndexedName(const std::string& baseName, const char* suffix, const u
 	return baseName + suffix + std::to_string(index + 1);
 }
 
-// Points the resource at the current GPU buffers of instanceBuffer
-void SetInstanceBuffers(Resource& resource, const InstanceBuffer& instanceBuffer)
+// Points the resource at buffer, in place of the one it had. The GPU must be done with that one.
+void SetResourceBuffer(Resource& resource, const Resource::BufferIndices index, const std::shared_ptr<Buffer>& buffer)
 {
-	resource.SetBuffer(Resource::BufferIndices::INSTANCE_BUFFER_INDEX, instanceBuffer.GetBuffer());
-	if (instanceBuffer.GetJointBuffer())
-	{
-		resource.SetBuffer(Resource::BufferIndices::SKELETAL_ANIMATION_BUFFER_INDEX, instanceBuffer.GetJointBuffer());
-	}
+	resource.SetBuffer(index, buffer);
 	resource.Init();
-}
-
-std::shared_ptr<Resource> CreateInstanceResource(const InstanceBuffer& instanceBuffer)
-{
-	auto resource = std::make_shared<Resource>();
-	SetInstanceBuffers(*resource, instanceBuffer);
-	return resource;
-}
-
-// With room for joint matrices if the mesh entity has a skin
-std::shared_ptr<InstanceBuffer> CreateInstanceBuffer(const entt::registry& registry, const entt::entity meshEntity)
-{
-	const auto* skin = registry.try_get<SkinComponent>(meshEntity);
-	return std::make_shared<InstanceBuffer>(InstanceBuffer::kDefaultCapacity, skin ? skin->m_skin->GetJointCount() : 0);
 }
 
 void BindInstanceResource(MeshComponent& meshComponent, const std::shared_ptr<Resource>& resource)
@@ -145,6 +128,7 @@ Scene::Scene()
 	, m_sceneGraph()
 	, m_rootNodeIndex(m_sceneGraph.CreateRootNode(CreateEntity("RootNode"), "RootNode"))
 	, m_instancedRootNodeIndex(m_sceneGraph.CreateRootNode(CreateEntity("InstancedRootNode"), "InstancedRootNode"))
+	, m_jointMatrixBuffer(std::make_unique<JointMatrixBuffer>())
 	, m_threadPool(std::make_unique<vks::ThreadPool>())
 {
 	m_threadPool->setThreadCount(std::max(1u, std::thread::hardware_concurrency()));
@@ -186,6 +170,8 @@ void Scene::DestroyAllEntities()
 		DestroyEntity(entity);
 	}
 	m_copyInstanceGroups.clear();
+	m_skinnedResources.clear();
+	m_jointMatrixBuffer = std::make_unique<JointMatrixBuffer>();
 	m_instancesWithChangedParts.clear();
 }
 
@@ -212,6 +198,7 @@ void Scene::Update(const float deltaTime)
 	{
 		instanceView.get<InstanceTagComponent>(entity).GetInstanceBuffer()->Update();
 	}
+	UploadJointMatrices();
 }
 
 void Scene::UpdateTransformCacheParallel(uint32_t const rootNodeIndex)
@@ -339,11 +326,25 @@ entt::entity Scene::AddSubTree(const uint32_t index, const glm::mat4& placement,
 		{
 			return;
 		}
-		const auto slot = (this->*addMeshEntity)(index, sourceEntity, modelMatrix, instanceRootNodeIndex);
-		if (slot != entt::null)
+		std::optional<uint32_t> firstJointMatrix;
+		if (const auto* skin = m_Registry.try_get<SkinComponent>(sourceEntity))
 		{
-			parts.m_slots.push_back({nodeIndex, slot});
-			AddSkinnedSlot(animator, sourceEntity, slot);
+			firstJointMatrix = AddJointRange(animator, *skin);
+			if (!firstJointMatrix)
+			{
+				return; // over the device limit; JointMatrixBuffer has logged it
+			}
+		}
+		const auto slot = (this->*addMeshEntity)(index, sourceEntity, modelMatrix, instanceRootNodeIndex);
+		if (slot == entt::null)
+		{
+			return;
+		}
+		parts.m_slots.push_back({nodeIndex, slot});
+		if (firstJointMatrix)
+		{
+			const auto& transform = m_Registry.get<TransformComponent>(slot);
+			transform.GetInstanceBuffer()->SetFirstJointMatrix(transform.GetInstanceIndex(), *firstJointMatrix);
 		}
 	};
 	VisitSubTree(m_sceneGraph, m_Registry, subTreeNodeIndex, glm::mat4(1.0f), nullptr, addSlot);
@@ -355,26 +356,33 @@ entt::entity Scene::AddSubTree(const uint32_t index, const glm::mat4& placement,
 	return instanceRoot;
 }
 
-// Has the animator write the joint matrices of slotEntity, if sourceEntity's mesh is skinned
-void Scene::AddSkinnedSlot(AnimatorComponent& animator, const entt::entity sourceEntity, const entt::entity slotEntity)
+// Has the animator write the joint matrices for a mesh with this skin, and returns the index of the first one. Empty if
+// there is no room for them.
+std::optional<uint32_t> Scene::AddJointRange(AnimatorComponent& animator, const SkinComponent& skin)
 {
-	const auto* skin = m_Registry.try_get<SkinComponent>(sourceEntity);
-	if (!skin)
-	{
-		return;
-	}
-
 	// Meshes of the same model share its skeleton, and so one pose
 	auto& skeletons = animator.m_skeletons;
 	auto animated = std::find_if(skeletons.begin(), skeletons.end(),
-		[&](const auto& other) { return other.m_skeleton == skin->m_skin->m_skeleton; });
+		[&](const auto& other) { return other.m_skeleton == skin.m_skin->m_skeleton; });
 	if (animated == skeletons.end())
 	{
 		animated = skeletons.emplace(skeletons.end());
-		animated->m_skeleton = skin->m_skin->m_skeleton;
+		animated->m_skeleton = skin.m_skin->m_skeleton;
 	}
-	const auto& slot = m_Registry.get<TransformComponent>(slotEntity);
-	animated->m_slots.push_back({slot.GetInstanceBuffer(), slot.GetInstanceIndex(), skin->m_skin, skin->m_meshFromModel});
+
+	auto& ranges = animated->m_jointRanges;
+	const auto range = std::find_if(ranges.begin(), ranges.end(),
+		[&](const auto& other) { return other.m_skin == skin.m_skin && other.m_meshFromModel == skin.m_meshFromModel; });
+	if (range != ranges.end())
+	{
+		return range->m_firstMatrix;
+	}
+	const auto firstMatrix = m_jointMatrixBuffer->Allocate(skin.m_skin->GetJointCount());
+	if (firstMatrix)
+	{
+		ranges.push_back({skin.m_skin, skin.m_meshFromModel, *firstMatrix});
+	}
+	return firstMatrix;
 }
 
 std::vector<std::string> Scene::GetAnimationNames(const entt::entity instanceRoot) const
@@ -436,8 +444,8 @@ bool Scene::SetAnimationSpeed(const entt::entity instanceRoot, const float speed
 	return found;
 }
 
-// Advances every animation and writes the joint matrices of the instances whose pose changed into their instance
-// buffers. Update() uploads those afterwards.
+// Advances every animation and writes the joint matrices of the instances whose pose changed. UploadJointMatrices
+// uploads them afterwards.
 void Scene::UpdateAnimators(const float deltaTime)
 {
 	std::vector<AnimatorComponent::AnimatedSkeleton*> outdated;
@@ -457,7 +465,7 @@ void Scene::UpdateAnimators(const float deltaTime)
 		}
 	}
 
-	// Skeletons, skins and clips are only read, and every instance writes joint matrices of its own
+	// Skeletons, skins and clips are only read, and every instance writes joint ranges of its own
 	RunInterleaved(*m_threadPool, outdated.size(), [&](const size_t first, const size_t stride)
 	{
 		std::vector<JointPose> pose;
@@ -471,16 +479,31 @@ void Scene::UpdateAnimators(const float deltaTime)
 				animated.m_clip->Sample(animated.m_playback.m_time, pose);
 			}
 			animated.m_skeleton->GetModelMatrices(pose, modelMatrices);
-			for (const auto& slot : animated.m_slots)
+			for (const auto& range : animated.m_jointRanges)
 			{
-				if (glm::mat4* jointMatrices = slot.m_instanceBuffer->EditJointMatrices(slot.m_instanceIndex))
+				if (glm::mat4* jointMatrices = m_jointMatrixBuffer->Edit(range.m_firstMatrix))
 				{
-					slot.m_skin->GetJointMatrices(modelMatrices, slot.m_meshFromModel, jointMatrices);
+					range.m_skin->GetJointMatrices(modelMatrices, range.m_meshFromModel, jointMatrices);
 				}
 			}
 			animated.m_poseOutdated = false;
 		}
 	});
+}
+
+// Uploads the joint matrices that changed, and points new skinned meshes at their GPU buffer, or all of them if the
+// buffer had to be replaced by a larger one
+void Scene::UploadJointMatrices()
+{
+	m_jointMatrixBuffer->Update();
+	const auto buffer = m_jointMatrixBuffer->GetBuffer();
+	for (const auto& resource : m_skinnedResources)
+	{
+		if (resource->GetBuffer(Resource::SKELETAL_ANIMATION_BUFFER_INDEX) != buffer)
+		{
+			SetResourceBuffer(*resource, Resource::SKELETAL_ANIMATION_BUFFER_INDEX, buffer);
+		}
+	}
 }
 
 InstancePartsComponent* Scene::GetInstanceParts(const entt::entity instanceRoot)
@@ -645,18 +668,31 @@ entt::entity Scene::CreateInstanceSlotEntity(const std::string& name, const uint
 	return entity;
 }
 
+// For drawing meshEntity's mesh with the instance data in instanceBuffer. A skinned mesh gets its joint matrices in the
+// next Update(), and is not drawn before that.
+std::shared_ptr<Resource> Scene::CreateInstanceResource(const InstanceBuffer& instanceBuffer, const entt::entity meshEntity)
+{
+	auto resource = std::make_shared<Resource>();
+	SetResourceBuffer(*resource, Resource::INSTANCE_BUFFER_INDEX, instanceBuffer.GetBuffer());
+	if (m_Registry.all_of<SkinComponent>(meshEntity))
+	{
+		m_skinnedResources.push_back(resource);
+	}
+	return resource;
+}
+
 entt::entity Scene::AddMeshInstanceOfEntity(const uint32_t instanceIndex, const entt::entity entity, const glm::mat4& modelMatrix, const uint32_t parentNodeIndex)
 {
 	auto& meshComponent = m_Registry.get<MeshComponent>(entity);
 	auto* instanceTag = m_Registry.try_get<InstanceTagComponent>(entity);
 	if (!instanceTag)
 	{
-		instanceTag = &m_Registry.emplace<InstanceTagComponent>(entity, CreateInstanceBuffer(m_Registry, entity));
-		BindInstanceResource(meshComponent, CreateInstanceResource(*instanceTag->GetInstanceBuffer()));
+		instanceTag = &m_Registry.emplace<InstanceTagComponent>(entity, std::make_shared<InstanceBuffer>());
+		BindInstanceResource(meshComponent, CreateInstanceResource(*instanceTag->GetInstanceBuffer(), entity));
 	}
 
 	// Make room for this instance. If the buffer grew (here or via an earlier Reserve()), point the mesh's resources
-	// at the current GPU buffers.
+	// at the current GPU buffer.
 	const uint32_t slot = instanceTag->GetInstanceCount();
 	const auto instanceBuffer = instanceTag->GetInstanceBuffer();
 	if (!instanceBuffer->Reserve(slot + 1))
@@ -665,8 +701,8 @@ entt::entity Scene::AddMeshInstanceOfEntity(const uint32_t instanceIndex, const 
 	{
 		if (resource && resource->GetBuffer(Resource::INSTANCE_BUFFER_INDEX) != instanceBuffer->GetBuffer())
 		{
-			// Releases the old buffers and updates the existing descriptor set; Reserve has waited for the GPU
-			SetInstanceBuffers(*resource, *instanceBuffer);
+			// Releases the old buffer and updates the existing descriptor set; Reserve has waited for the GPU
+			SetResourceBuffer(*resource, Resource::INSTANCE_BUFFER_INDEX, instanceBuffer->GetBuffer());
 		}
 	}
 
@@ -688,8 +724,8 @@ entt::entity Scene::AddCopyOfEntity(const uint32_t copyIndex, const entt::entity
 	const uint32_t slot = copyGroup.m_copyCount % MAX_INSTANCE;
 	if (slot == 0)
 	{
-		auto instanceBuffer = CreateInstanceBuffer(m_Registry, entity);
-		copyGroup.m_blocks.push_back({instanceBuffer, CreateInstanceResource(*instanceBuffer)});
+		auto instanceBuffer = std::make_shared<InstanceBuffer>();
+		copyGroup.m_blocks.push_back({instanceBuffer, CreateInstanceResource(*instanceBuffer, entity)});
 	}
 	copyGroup.m_copyCount++;
 	const auto& block = copyGroup.m_blocks.back();

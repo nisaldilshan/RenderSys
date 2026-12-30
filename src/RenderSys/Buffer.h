@@ -81,7 +81,8 @@ public:
     Buffer &operator=(Buffer &&) = delete;
 
     void MapBuffer();
-    void WriteToBuffer(const void *data);
+    void WriteToBuffer(const void *data); // the whole buffer
+    void WriteToBuffer(const void *data, size_t byteSize); // only the first byteSize bytes
     bool Flush();
 
     std::shared_ptr<BufferType> GetPlatformBuffer() const { return m_platformBuffer; }

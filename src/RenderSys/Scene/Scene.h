@@ -22,6 +22,7 @@ namespace RenderSys
 class ICamera;
 class InstanceBuffer;
 class InstancePartsComponent;
+class JointMatrixBuffer;
 class Resource;
 
 class Scene
@@ -104,8 +105,10 @@ private:
 	bool IsInstancePart(const InstancePartsComponent& parts, uint32_t sourceNodeIndex);
 	void MarkInstancePartsChanged(entt::entity instanceRoot, InstancePartsComponent& parts);
 	void UpdateInstanceParts();
-	void AddSkinnedSlot(AnimatorComponent& animator, entt::entity sourceEntity, entt::entity slotEntity);
+	std::shared_ptr<Resource> CreateInstanceResource(const InstanceBuffer& instanceBuffer, entt::entity meshEntity);
+	std::optional<uint32_t> AddJointRange(AnimatorComponent& animator, const SkinComponent& skin);
 	void UpdateAnimators(float deltaTime);
+	void UploadJointMatrices();
 	void UpdateTransformCacheParallel(uint32_t const rootNodeIndex);
 	void UpdateTransformCache(uint32_t const nodeIndex, glm::mat4 const& parentMat4, bool parentDirtyFlag);
 	const glm::mat4& UpdateNodeTransform(entt::entity const gameObject, glm::mat4 const& parentMat4, bool& dirtyFlag);
@@ -123,6 +126,10 @@ private:
 		uint32_t m_copyCount = 0;
 	};
 	std::unordered_map<entt::entity, CopyInstanceGroup> m_copyInstanceGroups;
+
+	// The joint matrices of every skinned mesh of every instance and copy, and the resources of the meshes that read them
+	std::unique_ptr<JointMatrixBuffer> m_jointMatrixBuffer;
+	std::vector<std::shared_ptr<Resource>> m_skinnedResources;
 
 	// Instance roots whose part transforms changed since the last Update(), each listed once
 	std::vector<entt::entity> m_instancesWithChangedParts;

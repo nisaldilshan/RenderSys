@@ -13,6 +13,7 @@ public:
     void MapBuffer();
     void UnmapBuffer();
     void WriteToBuffer(const void *data);
+    void WriteToBuffer(const void *data, size_t byteSize);
     bool Flush();
 
     static size_t GetMaxStorageBufferRange();

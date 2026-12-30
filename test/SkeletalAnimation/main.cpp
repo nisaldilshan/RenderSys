@@ -7,13 +7,15 @@
 //
 // The model covers what a loader or shader gets wrong easily: a scaled, rotated node above the joints, a node between
 // two joints that no skin uses, a skin whose joints are not in hierarchy order, a skin without inverse bind matrices,
-// a skinned mesh's own node transform (which must have no effect), vertices with one to four joints, weights as floats
+// a skinned mesh's own node transform (which must have no effect), meshes that share a skin, vertices with one to four joints, weights as floats
 // and as normalized bytes, weights that do not add up to 1, a mesh without a skin, all three interpolation modes, a
 // rotation keyframe stored as the negated quaternion, clips that do not start at 0 and one with a single keyframe.
 // A second file breaks the rules of glTF in ways tinygltf lets through, to check that the loader copes with it.
-// The 70 instances are more than the 64 an instance buffer starts with, so the joint buffer has to grow too.
+// The 70 instances are more than the 64 an instance buffer starts with. One more instance and one more copy are added
+// between two frames, so the scene's joint matrix buffer has to be replaced by a larger one while it is in use.
 // Needs a Vulkan device. Exits with 0 on success.
 #include <RenderSys/Renderer3D.h>
+#include <RenderSys/Resource.h>
 #include <RenderSys/Vulkan/VulkanContext.h>
 #include <RenderSys/Scene/Scene.h>
 #include <RenderSys/Scene/Model.h>
@@ -53,8 +55,11 @@ glm::mat4 Scale(const glm::vec3& s) { return glm::scale(glm::mat4(1.0f), s); }
 //   │   └── Toe       a joint
 //   ├── Body          mesh with skin 0, and a transform that must have no effect
 //   ├── Cap           mesh with skin 1, likewise
-//   └── Flag          mesh without a skin
-enum Node { ARMATURE, HIP, SPACER, TIP, SIDE, TOE, BODY, CAP, FLAG };
+//   ├── Flag          mesh without a skin
+//   ├── Badge         mesh with skin 0 and the same transform as Body, so the two can share their joint matrices
+//   └── Pin           mesh with skin 0 and another transform, so it cannot
+enum Node { ARMATURE, HIP, SPACER, TIP, SIDE, TOE, BODY, CAP, FLAG, BADGE, PIN };
+constexpr int kMeshes = 5;
 
 struct NodePose
 {
@@ -67,6 +72,8 @@ struct NodePose
 
 const NodePose kArmature{{0.2f, -0.6f, 0.0f}, -20.0f, glm::vec3(0.5f)};
 const NodePose kFlag{{-1.4f, 0.3f, 0.0f}, 15.0f, {1.0f, 2.0f, 1.0f}};
+const NodePose kBody{{0.3f, -0.2f, 0.7f}, 35.0f, {1.0f, 1.5f, 1.0f}}; // and Badge
+const NodePose kPin{{-0.6f, 0.5f, 0.0f}, 120.0f, {1.5f, 1.0f, 1.0f}};
 
 struct Pose
 {
@@ -146,6 +153,30 @@ Mesh FlagMesh()
 {
     const glm::vec3 n = glm::normalize(glm::vec3(0.5f, 0.6f, 0.4f));
     return {{{0, 0, 0.6f}, n}, {{0.5f, 0, 0.6f}, n}, {{0.5f, 0.4f, 0.6f}, n}, {{0, 0.4f, 0.6f}, n}};
+}
+
+// On Hip and Tip
+Mesh BadgeMesh()
+{
+    const glm::vec3 n = glm::normalize(glm::vec3(-0.3f, -0.6f, 0.7f));
+    return {
+        {{-0.2f, 0.6f, 0.7f}, n, {1, 0, 0, 0}, {1, 0, 0, 0}},
+        {{0.2f, 0.6f, 0.7f}, n, {1, 0, 0, 0}, {1, 0, 0, 0}},
+        {{0.2f, 1.1f, 0.7f}, n, {1, 0, 0, 0}, {0.9f, 0.1f, 0, 0}},
+        {{-0.2f, 1.1f, 0.7f}, n, {1, 0, 0, 0}, {0.9f, 0.1f, 0, 0}},
+    };
+}
+
+// On Hip and Toe
+Mesh PinMesh()
+{
+    const glm::vec3 n = glm::normalize(glm::vec3(0.8f, -0.4f, 0.5f));
+    return {
+        {{-0.9f, 0.2f, 0.8f}, n, {1, 0, 0, 0}, {1, 0, 0, 0}},
+        {{-0.5f, 0.2f, 0.8f}, n, {1, 3, 0, 0}, {0.7f, 0.3f, 0, 0}},
+        {{-0.5f, 0.7f, 0.8f}, n, {1, 3, 0, 0}, {0.7f, 0.3f, 0, 0}},
+        {{-0.9f, 0.7f, 0.8f}, n, {1, 0, 0, 0}, {1, 0, 0, 0}},
+    };
 }
 
 // ---- The clips, by hand --------------------------------------------------------------------------------------------
@@ -284,6 +315,8 @@ void WriteModel(const std::filesystem::path& gltfPath, const std::filesystem::pa
     const std::string body = writer.AddMesh(BodyMesh(), GltfWriter::SkinFormat::SHORT_AND_FLOAT);
     const std::string cap = writer.AddMesh(CapMesh(), GltfWriter::SkinFormat::BYTES);
     const std::string flag = writer.AddMesh(FlagMesh(), GltfWriter::SkinFormat::NONE);
+    const std::string badge = writer.AddMesh(BadgeMesh(), GltfWriter::SkinFormat::SHORT_AND_FLOAT);
+    const std::string pin = writer.AddMesh(PinMesh(), GltfWriter::SkinFormat::SHORT_AND_FLOAT);
 
     const JointMatrices rest{Pose{}};
     std::vector<float> inverseBinds;
@@ -316,18 +349,21 @@ void WriteModel(const std::filesystem::path& gltfPath, const std::filesystem::pa
 
     const Pose pose;
     std::ofstream(gltfPath) << "{\n  \"asset\": {\"version\": \"2.0\"},\n  \"scene\": 0,\n  \"scenes\": [{\"nodes\": [0]}],\n  \"nodes\": [\n    "
-        << NodeJson("Armature", kArmature, ", \"children\": [1, 6, 7, 8]") << ",\n    "
+        << NodeJson("Armature", kArmature, ", \"children\": [1, 6, 7, 8, 9, 10]") << ",\n    "
         << NodeJson("Hip", pose.hip, ", \"children\": [2, 4, 5]") << ",\n    "
         << NodeJson("Spacer", pose.spacer, ", \"children\": [3]") << ",\n    "
         << NodeJson("Tip", pose.tip) << ",\n    "
         << NodeJson("Side", pose.side) << ",\n    "
         << NodeJson("Toe", pose.toe) << ",\n    "
-        << NodeJson("Body", {{0.3f, -0.2f, 0.7f}, 35.0f, {1.0f, 1.5f, 1.0f}}, ", \"mesh\": 0, \"skin\": 0") << ",\n    "
+        << NodeJson("Body", kBody, ", \"mesh\": 0, \"skin\": 0") << ",\n    "
         << NodeJson("Cap", {{-0.4f, 0.9f, 0.0f}, -70.0f, {2.0f, 1.0f, 1.0f}}, ", \"mesh\": 1, \"skin\": 1") << ",\n    "
-        << NodeJson("Flag", kFlag, ", \"mesh\": 2")
+        << NodeJson("Flag", kFlag, ", \"mesh\": 2") << ",\n    "
+        << NodeJson("Badge", kBody, ", \"mesh\": 3, \"skin\": 0") << ",\n    "
+        << NodeJson("Pin", kPin, ", \"mesh\": 4, \"skin\": 0")
         << "\n  ],\n  \"skins\": [{\"joints\": [3, 1, 4, 5], \"inverseBindMatrices\": " << inverseBindAccessor
         << "}, {\"joints\": [4, 3]}],\n  \"materials\": [{\"doubleSided\": true}],\n  \"meshes\": [{\"name\": \"Body\", \"primitives\": [" << body
         << "]}, {\"name\": \"Cap\", \"primitives\": [" << cap << "]}, {\"name\": \"Flag\", \"primitives\": [" << flag
+        << "]}, {\"name\": \"Badge\", \"primitives\": [" << badge << "]}, {\"name\": \"Pin\", \"primitives\": [" << pin
         << "]}],\n  \"animations\": [" << bend.Json("Bend") << ",\n    " << flagOnly.Json("FlagOnly") << ",\n    " << wave.Json("Wave")
         << "],\n  \"accessors\": [\n    " << writer.accessors << "\n  ],\n  \"bufferViews\": [\n    " << writer.bufferViews
         << "\n  ],\n  \"buffers\": [{\"byteLength\": " << writer.buffer.size() << ", \"uri\": \"" << binPath.filename().string() << "\"}]\n}\n";
@@ -482,8 +518,11 @@ struct ExpectedImage
         static const JointMatrices rest{Pose{}};
         const JointMatrices posed(pose);
         const glm::mat4 armature = placement * kArmature.Matrix();
-        AddMesh(BodyMesh(), armature, {posed.tip * glm::inverse(rest.tip), posed.hip * glm::inverse(rest.hip),
-                                       posed.side * glm::inverse(rest.side), posed.toe * glm::inverse(rest.toe)});
+        const std::vector<glm::mat4> skin0{posed.tip * glm::inverse(rest.tip), posed.hip * glm::inverse(rest.hip),
+                                           posed.side * glm::inverse(rest.side), posed.toe * glm::inverse(rest.toe)};
+        AddMesh(BodyMesh(), armature, skin0);
+        AddMesh(BadgeMesh(), armature, skin0);
+        AddMesh(PinMesh(), armature, skin0);
         AddMesh(CapMesh(), armature, {posed.side, posed.tip});
         AddMesh(FlagMesh(), armature * kFlag.Matrix(), {});
     }
@@ -637,6 +676,58 @@ bool CheckMalformedModel(const std::filesystem::path& modelPath)
     return ok;
 }
 
+// Which joint matrices the meshes get, and that all of them follow when their buffer is replaced
+bool CheckJointMatrixBuffer(const std::filesystem::path& modelPath)
+{
+    RenderSys::Scene scene;
+    RenderSys::Model model(scene);
+    if (!model.load(modelPath))
+        return false;
+    const uint32_t modelNode = scene.GetSceneGraphTreeNode(scene.m_rootNodeIndex).GetChildren().at(0);
+
+    // The joint buffer that every skinned mesh with instances reads, or null if they differ. Meshes without a skin
+    // must have none.
+    const auto commonJointBuffer = [&]() {
+        std::shared_ptr<RenderSys::Buffer> common;
+        bool same = true;
+        for (const auto entity : scene.m_Registry.view<RenderSys::MeshComponent, RenderSys::InstanceTagComponent>())
+        {
+            const auto& meshComponent = scene.m_Registry.get<RenderSys::MeshComponent>(entity);
+            for (const auto& resource : meshComponent.m_SubMeshResources)
+            {
+                const auto buffer = resource->GetBuffer(RenderSys::Resource::SKELETAL_ANIMATION_BUFFER_INDEX);
+                if (!meshComponent.m_Mesh->m_meshData->m_isSkinned)
+                    same &= !buffer;
+                else if (!common)
+                    common = buffer;
+                else
+                    same &= buffer == common;
+            }
+        }
+        return same ? common : nullptr;
+    };
+    const auto addInstance = [&](uint32_t i) {
+        const auto root = scene.AddInstanceOfSubTree(i, Placement(i), modelNode, scene.m_instancedRootNodeIndex);
+        scene.Update();
+        return root;
+    };
+
+    const auto root = addInstance(0);
+    const auto first = commonJointBuffer();
+    const auto& skeletons = scene.m_Registry.get<RenderSys::AnimatorComponent>(root).GetSkeletons();
+    bool ok = Check(skeletons.size() == 1 && skeletons[0].m_jointRanges.size() == 3,
+                    "Body and Badge share their joint matrices, Pin and Cap have their own");
+    addInstance(1);
+    const auto second = commonJointBuffer();
+    addInstance(2); // there is now room for 4
+    const auto third = commonJointBuffer();
+    ok &= Check(first && second && third && first != second && second != third, "every mesh follows when the joint buffer grows");
+    scene.AddCopyOfSubTree(0, Placement(3), modelNode, scene.m_instancedRootNodeIndex);
+    scene.Update();
+    ok &= Check(commonJointBuffer() == third, "a new copy reads the joint buffer that is there");
+    return ok;
+}
+
 bool RunChecks(const std::filesystem::path& modelPath, const std::filesystem::path& malformedModelPath)
 {
     auto renderer = std::make_unique<RenderSys::Renderer3D>();
@@ -696,6 +787,7 @@ bool RunChecks(const std::filesystem::path& modelPath, const std::filesystem::pa
         renderer->SetClearColor({0.0f, 0.0f, 0.0f, 1.0f});
         renderer->OnResize(kWidth, kHeight);
 
+        int copies = kCopies;
         const auto checkFrame = [&](float deltaTime, const char* label) {
             for (Playing& p : playing)
             {
@@ -724,9 +816,9 @@ bool RunChecks(const std::filesystem::path& modelPath, const std::filesystem::pa
             }
             renderer->EndRenderPass();
             renderer->EndFrame();
-            const bool drawsMatch = draws == 3 * (1 + kCopies); // 3 meshes: one draw for all instances, one per copy
+            const bool drawsMatch = draws == kMeshes * (1 + copies); // one draw per mesh for all instances, one per copy
             if (!drawsMatch)
-                printf("  %s: %d draws for %d instances and %d copies\n", label, draws, kInstances, kCopies);
+                printf("  %s: %d draws of %d meshes with %d copies\n", label, draws, kMeshes, copies);
             return CheckImage(renderer->GetRenderedImageData(), expected, label) && drawsMatch;
         };
 
@@ -747,6 +839,18 @@ bool RunChecks(const std::filesystem::path& modelPath, const std::filesystem::pa
         renderer->CreatePipeline();
         ok &= checkFrame(0.25f, "with new pipelines");
 
+        // The first buffer of joint matrices has exactly the size the first frame needed, so these do not fit
+        const int added = static_cast<int>(roots.size());
+        roots.push_back(scene.AddInstanceOfSubTree(kInstances, Placement(added), modelNode, scene.m_instancedRootNodeIndex));
+        roots.push_back(scene.AddCopyOfSubTree(kCopies, Placement(added + 1), modelNode, scene.m_instancedRootNodeIndex));
+        copies++;
+        playing.push_back({"Bend", 0.9f});
+        playing.push_back({"Bend", 1.3f});
+        ok &= Check(scene.PlayAnimation(roots[added], "Bend", {0.9f}) && scene.PlayAnimation(roots[added + 1], "Bend", {1.3f}),
+                    "an instance and a copy are added");
+        ok &= checkFrame(0.2f, "with more instances");
+
+        ok &= CheckJointMatrixBuffer(modelPath);
         ok &= CheckMalformedModel(malformedModelPath);
     }
     renderer->Destroy();

@@ -910,8 +910,7 @@ void VulkanRenderer3D::RenderMesh(const RenderSys::MeshComponent& meshComponent,
         {
             // The skinned shader would read an unbound buffer
             static std::atomic<bool> reported{false};
-            ReportSkippedMesh(reported, meshComponent.m_Name, "it is skinned, but its entity had no SkinComponent when it was instanced or copied");
-            assert(false);
+            ReportSkippedMesh(reported, meshComponent.m_Name, "it is skinned and has no joint matrices: Scene::Update has not run since it was first instanced or copied, or its entity had no SkinComponent then");
             continue;
         }
         if (!subMesh.m_Material)

@@ -9,8 +9,6 @@
 namespace RenderSys
 {
 
-class InstanceBuffer;
-
 // How an instance plays a clip
 struct AnimationPlayback
 {
@@ -38,13 +36,13 @@ public:
 class AnimatorComponent
 {
 public:
-    // A skinned mesh of the instance and where its joint matrices go
-    struct SkinnedSlot
+    // Joint matrices of the instance, in the scene's JointMatrixBuffer. Its meshes with the same skin and the same
+    // m_meshFromModel need the same matrices, so they share a range.
+    struct JointRange
     {
-        std::shared_ptr<InstanceBuffer> m_instanceBuffer;
-        uint32_t m_instanceIndex;
         std::shared_ptr<const Skin> m_skin;
         glm::mat4 m_meshFromModel;
+        uint32_t m_firstMatrix;
     };
 
     struct AnimatedSkeleton
@@ -52,8 +50,8 @@ public:
         std::shared_ptr<const Skeleton> m_skeleton;
         const AnimationClip* m_clip = nullptr; // one of m_skeleton's, or null for its rest pose
         AnimationPlayback m_playback;
-        std::vector<SkinnedSlot> m_slots;
-        bool m_poseOutdated = true; // the slots' joint matrices do not show m_clip at m_playback.m_time yet
+        std::vector<JointRange> m_jointRanges;
+        bool m_poseOutdated = true; // the joint matrices do not show m_clip at m_playback.m_time yet
     };
 
     const std::vector<AnimatedSkeleton>& GetSkeletons() const { return m_skeletons; }
