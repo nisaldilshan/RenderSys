@@ -135,18 +135,20 @@ public:
 		{
 			auto& meshComponent = view.get<RenderSys::MeshComponent>(entity);
 			auto vertexBuffer = meshComponent.m_Mesh->m_meshData->getVertexBufferForRenderer();
-			if (vertexBuffer.size() == 5718) // woman model
-				m_models[1].applyVertexSkinningOnCPU(vertexBuffer);
 			assert(vertexBuffer.size() > 0);
 			const auto vertexBufID = m_renderer->SetVertexBufferData(vertexBuffer, vertexBufferLayout);
 			meshComponent.m_Mesh->vertexBufferID = vertexBufID;
 			assert(meshComponent.m_Mesh->m_meshData->indices.size() > 0);
 			m_renderer->SetIndexBufferData(vertexBufID, meshComponent.m_Mesh->m_meshData->indices);
+			const auto skinVertices = meshComponent.m_Mesh->m_meshData->getSkinVerticesForRenderer();
+			if (!skinVertices.empty())
+				m_renderer->SetSkinVertexData(vertexBufID, skinVertices);
 		}
 
 		// Sponza's own node scale is 0.008, so 6.25 keeps it at the size the camera and shadow bounds are set up for
 		// (0.05 per model unit).
-		m_scene->AddInstanceOfSubTree(0, glm::scale(glm::mat4(1.0f), glm::vec3(6.25f)), m_scene->m_rootNodeIndex, m_scene->m_instancedRootNodeIndex);
+		const auto sceneInstance = m_scene->AddInstanceOfSubTree(0, glm::scale(glm::mat4(1.0f), glm::vec3(6.25f)), m_scene->m_rootNodeIndex, m_scene->m_instancedRootNodeIndex);
+		m_scene->PlayAnimation(sceneInstance, "Idle"); // the Woman's; Sponza has no clips
 		m_scene->AddDirectionalLight(glm::vec3(0.0f), glm::vec3(0.0f), glm::vec3(1.0f)); // aimLightAtSun aims it every frame
 
 		std::vector<RenderSys::BindGroupLayoutEntry> bindingLayoutEntries(3);
@@ -218,7 +220,7 @@ public:
 			if (m_moveLightDirection)
 				moveLight(ts);
 			aimLightAtSun();
-			m_scene->Update();
+			m_scene->Update(ts);
 			if (!m_sceneBoundsComputed)
 			{
 				computeSceneBounds(); // needs the instance matrices that the first Update writes
@@ -398,7 +400,8 @@ private:
 		m_renderer->SetUniformBufferData(1, &m_lightingUniformData, 0);
 	}
 
-	// The world bounds of every mesh instance, which are the shadow casters. The scene is static, so this runs once.
+	// The world bounds of every mesh instance, which are the shadow casters. Only the Woman moves, and Sponza's bounds
+	// hold her in any pose, so this runs once and may use her bind pose.
 	void computeSceneBounds()
 	{
 		m_sceneBounds = ShadowBounds{};
@@ -504,8 +507,10 @@ private:
 			return;
 		}
 		loadShader("ShadowMain-vert.glsl", "Vertex", RenderSys::ShaderStage::Vertex);
+		loadShader("ShadowMain-skinned-vert.glsl", "Skinned-Vertex", RenderSys::ShaderStage::Vertex);
 		loadShader("ShadowMain-frag.glsl", "Fragment", RenderSys::ShaderStage::Fragment);
 		loadShader("shadow-vert.glsl", "Shadow-Vertex", RenderSys::ShaderStage::Vertex);
+		loadShader("shadow-skinned-vert.glsl", "Skinned-Shadow-Vertex", RenderSys::ShaderStage::Vertex);
 		loadShader("shadow-frag.glsl", "Shadow-Fragment", RenderSys::ShaderStage::Fragment);
 	}
 

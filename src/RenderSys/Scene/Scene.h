@@ -9,6 +9,7 @@
 #include <vector>
 #include <RenderSys/Scene/SceneGraph.h>
 #include <RenderSys/Scene/UUID.h>
+#include <RenderSys/Components/AnimationComponents.h>
 
 namespace vks
 {
@@ -21,6 +22,7 @@ namespace RenderSys
 class ICamera;
 class InstanceBuffer;
 class InstancePartsComponent;
+class JointMatrixBuffer;
 class Resource;
 
 class Scene
@@ -37,7 +39,8 @@ public:
 	entt::entity CreateEntityWithUUID(UUID uuid, const std::string& name);
 	void DestroyEntity(entt::entity entity);
 	void DestroyAllEntities();
-	void Update();
+	// deltaTime is the time since the last Update() in seconds, which the animations advance by
+	void Update(float deltaTime = 0.0f);
 
 	SceneGraph::TreeNode& GetSceneGraphTreeNode(uint32_t nodeIndex);
 	void printNodeGraph() const;
@@ -69,6 +72,20 @@ public:
 	// Empty if instanceRoot is not an instance root or the node is not one of its parts.
 	std::optional<glm::mat4> GetInstancePartTransform(entt::entity instanceRoot, uint32_t sourceNodeIndex);
 
+	// Skeletal animation. Every instance and copy of a subtree with skinned meshes has a pose of its own, which moves
+	// only its skinned meshes: a mesh that hangs off a joint without a skin stays where the model file puts it, and a
+	// part transform of a joint does not move the skin.
+
+	// The clips the instance can play, by their names in the model file, in the file's order. Empty if it has none or
+	// instanceRoot is not an instance root.
+	std::vector<std::string> GetAnimationNames(entt::entity instanceRoot) const;
+	// Plays the clip from playback.m_time on, in place of the one that was playing. Until the first call, the instance
+	// has the rest pose of the model file. If the subtree holds several models with skins, each one that has a clip of
+	// this name plays it. Returns false, and changes nothing, if none has or instanceRoot is not an instance root.
+	bool PlayAnimation(entt::entity instanceRoot, const std::string& clipName, const AnimationPlayback& playback = {});
+	// Changes the speed of the clip that is playing, 0 to pause it. Returns false if none is.
+	bool SetAnimationSpeed(entt::entity instanceRoot, float speed);
+
 	void AddDirectionalLight(const glm::vec3 &direction, const glm::vec3 &position, const glm::vec3 &color);
 	entt::entity AddCamera(std::shared_ptr<RenderSys::ICamera> camera);
 
@@ -88,6 +105,10 @@ private:
 	bool IsInstancePart(const InstancePartsComponent& parts, uint32_t sourceNodeIndex);
 	void MarkInstancePartsChanged(entt::entity instanceRoot, InstancePartsComponent& parts);
 	void UpdateInstanceParts();
+	std::shared_ptr<Resource> CreateInstanceResource(const InstanceBuffer& instanceBuffer, entt::entity meshEntity);
+	std::optional<uint32_t> AddJointRange(AnimatorComponent& animator, const SkinComponent& skin);
+	void UpdateAnimators(float deltaTime);
+	void UploadJointMatrices();
 	void UpdateTransformCacheParallel(uint32_t const rootNodeIndex);
 	void UpdateTransformCache(uint32_t const nodeIndex, glm::mat4 const& parentMat4, bool parentDirtyFlag);
 	const glm::mat4& UpdateNodeTransform(entt::entity const gameObject, glm::mat4 const& parentMat4, bool& dirtyFlag);
@@ -105,6 +126,10 @@ private:
 		uint32_t m_copyCount = 0;
 	};
 	std::unordered_map<entt::entity, CopyInstanceGroup> m_copyInstanceGroups;
+
+	// The joint matrices of every skinned mesh of every instance and copy, and the resources of the meshes that read them
+	std::unique_ptr<JointMatrixBuffer> m_jointMatrixBuffer;
+	std::vector<std::shared_ptr<Resource>> m_skinnedResources;
 
 	// Instance roots whose part transforms changed since the last Update(), each listed once
 	std::vector<entt::entity> m_instancesWithChangedParts;

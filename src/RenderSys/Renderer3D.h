@@ -46,6 +46,11 @@ public:
     void SetShader(RenderSys::Shader& shader);
     uint32_t SetVertexBufferData(const VertexBuffer& bufferData, RenderSys::VertexBufferLayout bufferLayout);
     void SetIndexBufferData(uint32_t vertexBufferID, const std::vector<uint32_t>& bufferData);
+    // Makes the mesh of this vertex buffer a skinned one: one SkinVertex per vertex, from
+    // MeshData::getSkinVerticesForRenderer(). RenderMesh and ShadowPass then draw it with the "Skinned-Vertex" and
+    // "Skinned-Shadow-Vertex" shaders instead of "Vertex" and "Shadow-Vertex" (see skin-transform.glsl). Set them
+    // before CreatePipeline and CreateShadowPipeline.
+    void SetSkinVertexData(uint32_t vertexBufferID, const std::vector<SkinVertex>& skinVertices);
     void CreatePipeline(Handedness cameraHandedness = Handedness::Left);
     void CreateBindGroup(const std::vector<RenderSys::BindGroupLayoutEntry>& bindGroupLayoutEntries);
     void CreateTexture(uint32_t binding, const std::shared_ptr<RenderSys::Texture> texture);
@@ -59,7 +64,8 @@ public:
     void EndFrame();
     // Draws instanceCount instances of every submesh, from slot meshComponent.m_FirstInstance of the entity's instance
     // buffer. Pass the entity's InstanceTagComponent::GetInstanceCount(). The count is per entity, so it is not kept on
-    // the Mesh, which copies and instances share. A mesh without an instance binding is skipped.
+    // the Mesh, which copies and instances share. A mesh without an instance binding is skipped, and so is a skinned one
+    // that Scene::Update has not given its joint matrices yet.
     void RenderMesh(const RenderSys::MeshComponent& meshComponent, uint32_t instanceCount);
     void BeginRenderPass();
     void EndRenderPass();

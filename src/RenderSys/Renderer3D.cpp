@@ -79,6 +79,11 @@ void Renderer3D::SetIndexBufferData(uint32_t vertexBufferID, const std::vector<u
     m_rendererBackend->CreateIndexBuffer(vertexBufferID, bufferData);
 }
 
+void Renderer3D::SetSkinVertexData(uint32_t vertexBufferID, const std::vector<SkinVertex>& skinVertices)
+{
+    m_rendererBackend->CreateSkinVertexBuffer(vertexBufferID, skinVertices);
+}
+
 void Renderer3D::CreatePipeline(Handedness cameraHandedness)
 {
     m_rendererBackend->CreatePipeline(cameraHandedness);

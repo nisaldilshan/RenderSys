@@ -58,6 +58,7 @@ public:
     void CreateFrameBuffer();
     uint32_t CreateVertexBuffer(const RenderSys::VertexBuffer& bufferData, RenderSys::VertexBufferLayout bufferLayout);
     void CreateIndexBuffer(uint32_t vertexBufferID, const std::vector<uint32_t> &bufferData);
+    void CreateSkinVertexBuffer(uint32_t vertexBufferID, const std::vector<RenderSys::SkinVertex>& skinVertices);
     void SetClearColor(glm::vec4 clearColor);
     void CreateBindGroup(const std::vector<RenderSys::BindGroupLayoutEntry>& bindGroupLayoutEntries);
     void CreateUniformBuffer(uint32_t binding, uint32_t sizeOfOneUniform);
@@ -96,7 +97,12 @@ public:
 
 private:
     void RenderSubMesh(const RenderSys::SubMesh& subMesh, const RenderSys::Resource& resource, const Vulkan::VertexIndexBufferInfo& vertexIndexBufferInfo,
-                       const uint32_t firstInstance, const uint32_t instanceCount, VkPipelineLayout pipelineLayout);
+                       const uint32_t firstInstance, const uint32_t instanceCount);
+    void BindPipeline(VkPipeline pipeline);
+    // The stages of a pipeline, from the shaders set under these names. Empty, after logging, if one is missing.
+    std::vector<VkPipelineShaderStageCreateInfo> GetShaderStages(const std::string& vertexShader, const std::string& fragmentShader) const;
+    Vulkan::VertexInputLayout GetSkinnedVertexInputLayout() const; // m_vertexInputLayout and the SkinVertex buffer
+    void CreatePipelineLayout();
     void CreateDefaultTextureSampler();
     void CreateRenderPass();
     void CreateCommandBuffers();
@@ -121,6 +127,8 @@ private:
     std::unordered_map<std::string, VulkanShaderData> m_shaderMap;
 
     std::unique_ptr<Vulkan::PbrRenderPipeline> m_pbrRenderPipeline;
+    std::unique_ptr<Vulkan::PbrRenderPipeline> m_skinnedPbrRenderPipeline; // null without a (working) "Skinned-Vertex" shader
+    VkPipeline m_boundPipeline = VK_NULL_HANDLE; // in m_commandBuffer
 
     VkFramebuffer m_frameBuffer = VK_NULL_HANDLE;
     VkRenderPass m_renderpass = VK_NULL_HANDLE;
@@ -132,6 +140,8 @@ private:
     VkDescriptorPool m_bindGroupPool = VK_NULL_HANDLE;
     VkDescriptorSetLayout m_mainBindGroupLayout = VK_NULL_HANDLE;
     VkDescriptorSet m_mainBindGroup = VK_NULL_HANDLE;
+    // Shared by all the pipelines, skinned or not, main and shadow pass. Made with the main bind group.
+    VkPipelineLayout m_pipelineLayout = VK_NULL_HANDLE;
 
     std::unordered_map<uint32_t, std::shared_ptr<RenderSys::VulkanTexture>> m_textures;
     // map bindingNumber to tuple -> <VkDescriptorBufferInfo, uniformBufferMemory, mappedBuffer>
@@ -140,6 +150,7 @@ private:
 
     std::shared_ptr<RenderSys::Vulkan::ShadowMap> m_shadowMap;
     std::unique_ptr<Vulkan::ShadowRenderPipeline> m_shadowRenderPipeline;
+    std::unique_ptr<Vulkan::ShadowRenderPipeline> m_skinnedShadowRenderPipeline; // null without a (working) "Skinned-Shadow-Vertex" shader
     float m_shadowDepthBiasConstant = 0.0f;
     float m_shadowDepthBiasSlope = 0.0f;
     // The shadow map's depth as greyscale for ImGui::Image, through a plain (non-compare) sampler.

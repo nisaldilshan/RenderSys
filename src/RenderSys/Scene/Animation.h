@@ -1,13 +1,27 @@
 #pragma once
-#include "Skeleton.h"
+
+#include <cstdint>
+#include <string>
+#include <vector>
+#include <glm/ext.hpp>
 
 namespace RenderSys
 {
 
-class SkeletalAnimation
+// A joint's transform relative to its parent
+struct JointPose
 {
+    glm::vec3 m_translation{0.0f};
+    glm::quat m_rotation{1.0f, 0.0f, 0.0f, 0.0f};
+    glm::vec3 m_scale{1.0f};
 
-public:
+    glm::mat4 ToMatrix() const; // translation * rotation * scale
+};
+
+// Keyframes that move the joints of one Skeleton. A clip does not change once it is loaded: which clip an instance
+// plays, and at what time, is kept per instance (AnimatorComponent), so any number of instances can share a clip.
+struct AnimationClip
+{
     enum class Path
     {
         TRANSLATION,
@@ -15,54 +29,36 @@ public:
         SCALE
     };
 
-    enum class InterpolationMethod
+    enum class Interpolation
     {
-        LINEAR,
+        LINEAR, // spherical for rotations
         STEP,
         CUBICSPLINE
     };
 
-    struct Channel
-    {
-        Path m_Path;
-        int m_SamplerIndex;
-        int m_Node;
-    };
-
     struct Sampler
     {
-        std::vector<float> m_Timestamps;
-        std::vector<glm::vec4> m_TRSoutputValuesToBeInterpolated;
-        InterpolationMethod m_Interpolation;
+        std::vector<float> m_times;
+        std::vector<glm::vec4> m_values; // one per time; for CUBICSPLINE three: in-tangent, value, out-tangent
+        Interpolation m_interpolation = Interpolation::LINEAR;
     };
 
-public:
-    SkeletalAnimation(std::string const &name);
+    struct Channel
+    {
+        uint32_t m_joint = 0;   // index into Skeleton::m_joints
+        uint32_t m_sampler = 0; // index into m_samplers
+        Path m_path = Path::TRANSLATION;
+    };
 
-    void Start();
-    void Stop();
-    bool IsRunning() const;
-    bool WillExpire(const float &timestep) const;
-    std::string const &GetName() const { return m_Name; }
-    void SetRepeat(bool repeat) { m_Repeat = repeat; }
-    void Update(const float &timestep, Skeleton &skeleton);
-    float GetDuration() const { return m_LastKeyFrameTime - m_FirstKeyFrameTime; }
-    float GetCurrentTime() const { return m_CurrentKeyFrameTime - m_FirstKeyFrameTime; }
+    std::string m_name;
+    float m_startTime = 0.0f; // of the first keyframe, in the file's time
+    float m_duration = 0.0f;  // from the first keyframe to the last
+    std::vector<Sampler> m_samplers;
+    std::vector<Channel> m_channels;
 
-    std::vector<SkeletalAnimation::Sampler> m_Samplers;
-    std::vector<SkeletalAnimation::Channel> m_Channels;
-
-    void SetFirstKeyFrameTime(float firstKeyFrameTime) { m_FirstKeyFrameTime = firstKeyFrameTime; }
-    void SetLastKeyFrameTime(float lastKeyFrameTime) { m_LastKeyFrameTime = lastKeyFrameTime; }
-
-private:
-    std::string m_Name;
-    bool m_Repeat;
-
-    // relative animation time
-    float m_FirstKeyFrameTime;
-    float m_LastKeyFrameTime;
-    float m_CurrentKeyFrameTime = 0.0f;
+    // Writes the parts of pose this clip animates, as they are `time` seconds after its first keyframe. The rest of
+    // pose is left as it is. A time outside a sampler's keyframes gives its first or last one.
+    void Sample(float time, std::vector<JointPose>& pose) const;
 };
 
 } // namespace RenderSys

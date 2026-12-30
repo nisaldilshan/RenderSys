@@ -40,8 +40,22 @@ struct MeshData
         return buffer;
     }
 
-    std::vector<ModelVertex> vertices;
+    // For Renderer3D::SetSkinVertexData. Empty when the mesh is not skinned.
+    std::vector<RenderSys::SkinVertex> getSkinVerticesForRenderer() const
+    {
+        std::vector<RenderSys::SkinVertex> skinVertices;
+        if (m_isSkinned)
+        {
+            skinVertices.reserve(vertices.size());
+            for (const ModelVertex& vertex : vertices)
+                skinVertices.push_back({vertex.joint0, vertex.weight0});
+        }
+        return skinVertices;
+    }
+
+    std::vector<ModelVertex> vertices; // of a skinned mesh, in its bind pose
     std::vector<uint32_t> indices;
+    bool m_isSkinned = false; // the vertices' joint0 and weight0 are set, and the entity has a SkinComponent
 };
     
 struct SubMesh

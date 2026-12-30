@@ -13,8 +13,9 @@ class ShadowRenderPipeline
 
 public:
     // The depth bias is dynamic state: set it with vkCmdSetDepthBias after binding the pipeline.
+    // Doesn't take ownership of the layout, which can be shared with other pipelines.
     ShadowRenderPipeline(VkRenderPass renderPass,
-                        std::vector<VkDescriptorSetLayout>& descriptorSetLayouts,
+                        VkPipelineLayout pipelineLayout,
                         const Vulkan::VertexInputLayout& vertexInputLayout,
                         const std::vector<VkPipelineShaderStageCreateInfo>& shaderStageInfos,
                         VkCullModeFlags cullMode);
@@ -26,15 +27,12 @@ public:
     ShadowRenderPipeline& operator=(ShadowRenderPipeline&&) = delete;
 
     VkPipeline GetPipeline() const { return m_Pipeline; }
-    VkPipelineLayout GetPipelineLayout() const { return m_PipelineLayout; }
 
 private:
-    void CreatePipelineLayout(const std::vector<VkDescriptorSetLayout>& descriptorSetLayouts);
-    void CreatePipeline(VkRenderPass renderPass, const Vulkan::VertexInputLayout &vertexInputLayout,
+    void CreatePipeline(VkRenderPass renderPass, VkPipelineLayout pipelineLayout, const Vulkan::VertexInputLayout &vertexInputLayout,
                         const std::vector<VkPipelineShaderStageCreateInfo> &shaderStageInfos,
                         VkCullModeFlags cullMode);
 
-    VkPipelineLayout m_PipelineLayout;
     VkPipeline m_Pipeline;
 };
 

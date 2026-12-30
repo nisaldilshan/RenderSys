@@ -67,6 +67,19 @@ void InstanceBuffer::SetInstanceData(uint32_t index, glm::mat4 const &modelMatri
     m_Dirty = true;
 }
 
+void InstanceBuffer::SetFirstJointMatrix(uint32_t index, uint32_t firstJointMatrix)
+{
+    if (index >= GetCapacity())
+    {
+        std::cerr << "Instance index out of bounds!" << std::endl;
+        assert(false);
+        return;
+    }
+
+    m_DataInstances[index].m_FirstJointMatrix = firstJointMatrix;
+    m_Dirty = true;
+}
+
 void InstanceBuffer::Update()
 {
     if (m_Dirty.exchange(false))

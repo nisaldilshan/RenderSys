@@ -10,3 +10,8 @@ add_executable(NormalTransform NormalTransform/main.cpp)
 target_link_libraries(NormalTransform PRIVATE RenderSys3D)
 target_compile_definitions(NormalTransform PRIVATE RESOURCE_DIR="${CMAKE_SOURCE_DIR}/src/resources")
 add_test(NAME NormalTransform COMMAND NormalTransform)
+
+add_executable(SkeletalAnimation SkeletalAnimation/main.cpp)
+target_link_libraries(SkeletalAnimation PRIVATE RenderSys3D)
+target_compile_definitions(SkeletalAnimation PRIVATE RESOURCE_DIR="${CMAKE_SOURCE_DIR}/src/resources")
+add_test(NAME SkeletalAnimation COMMAND SkeletalAnimation)

@@ -8,9 +8,10 @@ std::vector<VkDescriptorSetLayoutBinding> GetResourceBindGroupBindings()
 {
     static std::vector<VkDescriptorSetLayoutBinding> resourceBindGroupBindings
     {
-        VkDescriptorSetLayoutBinding{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr} // baseColor texture
-        // VkDescriptorSetLayoutBinding{1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}, // normal texture
-        // VkDescriptorSetLayoutBinding{2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}  // metallic-roughness texture
+        VkDescriptorSetLayoutBinding{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr}, // InstanceData per instance
+        // Joint matrices. Only skinned meshes have them, and only the skinned shaders may read them: the binding of
+        // any other mesh is left unwritten.
+        VkDescriptorSetLayoutBinding{1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr}
     };
 
     return resourceBindGroupBindings;
@@ -32,7 +33,7 @@ VkDescriptorPool CreateResourceBindGroupPoolBlock()
         VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1 * maxMaterialsPerModel * maxNumOfModels}
     );
     poolSizes.emplace_back(
-        VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1 * maxMaterialsPerModel * maxNumOfModels}
+        VkDescriptorPoolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2 * maxMaterialsPerModel * maxNumOfModels} // 2 per set
     );
     
     VkDescriptorPoolCreateInfo poolInfo{};

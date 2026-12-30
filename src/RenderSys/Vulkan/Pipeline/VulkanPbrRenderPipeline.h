@@ -12,8 +12,9 @@ class PbrRenderPipeline
 {
 
 public:
+    // Doesn't take ownership of the layout, which can be shared with other pipelines
     PbrRenderPipeline(VkRenderPass renderPass, 
-                        std::vector<VkDescriptorSetLayout>& descriptorSetLayouts,
+                        VkPipelineLayout pipelineLayout,
                         const Vulkan::VertexInputLayout& vertexInputLayout, 
                         const std::vector<VkPipelineShaderStageCreateInfo>& shaderStageInfos,
                         VkFrontFace frontFace);
@@ -25,14 +26,11 @@ public:
     PbrRenderPipeline& operator=(PbrRenderPipeline&&) = delete;
 
     VkPipeline GetPipeline() const { return m_Pipeline; }
-    VkPipelineLayout GetPipelineLayout() const { return m_PipelineLayout; }
 
 private:
-    void CreatePipelineLayout(const std::vector<VkDescriptorSetLayout>& descriptorSetLayouts);
-    void CreatePipeline(VkRenderPass renderPass, const Vulkan::VertexInputLayout &vertexInputLayout,
+    void CreatePipeline(VkRenderPass renderPass, VkPipelineLayout pipelineLayout, const Vulkan::VertexInputLayout &vertexInputLayout,
                         const std::vector<VkPipelineShaderStageCreateInfo> &shaderStageInfos, VkFrontFace frontFace);
 
-    VkPipelineLayout m_PipelineLayout = VK_NULL_HANDLE;
     VkPipeline m_Pipeline = VK_NULL_HANDLE;
 };
 

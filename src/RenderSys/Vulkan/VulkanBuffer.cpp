@@ -75,8 +75,14 @@ void VulkanBuffer::UnmapBuffer()
 
 void VulkanBuffer::WriteToBuffer(const void *data)
 {
+    WriteToBuffer(data, m_bufferSize);
+}
+
+void VulkanBuffer::WriteToBuffer(const void *data, size_t byteSize)
+{
     assert(m_mapped != nullptr);
-    std::memcpy(m_mapped, data, m_bufferSize);
+    assert(byteSize <= m_bufferSize);
+    std::memcpy(m_mapped, data, byteSize);
 }
 
 bool VulkanBuffer::Flush()

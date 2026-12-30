@@ -1,7 +1,5 @@
 #include "VulkanShadowRenderPipeline.h"
 
-#include <RenderSys/Material.h>
-#include <RenderSys/MaterialFeatures.h>
 #include <RenderSys/Vulkan/Pipeline/VulkanPipeline.h>
 #include <iostream>
 #include <cassert>
@@ -11,15 +9,13 @@ namespace RenderSys {
 namespace Vulkan {
 
 ShadowRenderPipeline::ShadowRenderPipeline(VkRenderPass renderPass,
-                                        std::vector<VkDescriptorSetLayout> &descriptorSetLayouts,
+                                        VkPipelineLayout pipelineLayout,
                                         const Vulkan::VertexInputLayout& vertexInputLayout, 
                                         const std::vector<VkPipelineShaderStageCreateInfo>& shaderStageInfos,
                                         VkCullModeFlags cullMode)
-    : m_PipelineLayout(VK_NULL_HANDLE),
-      m_Pipeline(VK_NULL_HANDLE)
+    : m_Pipeline(VK_NULL_HANDLE)
 {
-    CreatePipelineLayout(descriptorSetLayouts);
-    CreatePipeline(renderPass, vertexInputLayout, shaderStageInfos, cullMode);
+    CreatePipeline(renderPass, pipelineLayout, vertexInputLayout, shaderStageInfos, cullMode);
 }
 
 ShadowRenderPipeline::~ShadowRenderPipeline()
@@ -29,49 +25,21 @@ ShadowRenderPipeline::~ShadowRenderPipeline()
         vkDestroyPipeline(Vulkan::GetDevice(), m_Pipeline, nullptr);
         m_Pipeline = VK_NULL_HANDLE;
     }
-
-    if (m_PipelineLayout)
-    {
-        vkDestroyPipelineLayout(Vulkan::GetDevice(), m_PipelineLayout, nullptr);
-        m_PipelineLayout = VK_NULL_HANDLE;
-    }
 }
 
-void ShadowRenderPipeline::CreatePipelineLayout(const std::vector<VkDescriptorSetLayout> &descriptorSetLayouts)
-{
-    // material properties are needed in the shadow pass for alpha-masked materials
-    VkPushConstantRange pushConstantRange{};
-    pushConstantRange.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-    pushConstantRange.offset = 0;
-    pushConstantRange.size = sizeof(RenderSys::MaterialProperties);
-
-    VkPipelineLayoutCreateInfo pipelineLayoutInfo{};
-    pipelineLayoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-    pipelineLayoutInfo.setLayoutCount = static_cast<uint32_t>(descriptorSetLayouts.size());
-    pipelineLayoutInfo.pSetLayouts = descriptorSetLayouts.data();
-    pipelineLayoutInfo.pushConstantRangeCount = 1;
-    pipelineLayoutInfo.pPushConstantRanges = &pushConstantRange;
-    auto result = vkCreatePipelineLayout(Vulkan::GetDevice(), &pipelineLayoutInfo, nullptr, &m_PipelineLayout);
-    if (result != VK_SUCCESS)
-    {
-        Vulkan::CheckVkResult(result);
-    }
-}
-
-void ShadowRenderPipeline::CreatePipeline(VkRenderPass renderPass, const Vulkan::VertexInputLayout &vertexInputLayout,
+void ShadowRenderPipeline::CreatePipeline(VkRenderPass renderPass, VkPipelineLayout pipelineLayout, const Vulkan::VertexInputLayout &vertexInputLayout,
                                             const std::vector<VkPipelineShaderStageCreateInfo> &shaderStageInfos,
                                             VkCullModeFlags cullMode)
 {
-    assert(m_PipelineLayout != VK_NULL_HANDLE);
+    assert(pipelineLayout != VK_NULL_HANDLE);
 
     std::cout << "Creating render pipeline..." << std::endl;
     VkPipelineVertexInputStateCreateInfo vertexInputInfo{};
     vertexInputInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
 
-    std::vector<VkVertexInputBindingDescription> vertexBindingDescs;
     std::vector<VkVertexInputAttributeDescription> vertexAttribDescs;
     assert(vertexInputLayout.m_vertexAttribDescs.size() > 0);
-    vertexBindingDescs.push_back(vertexInputLayout.m_vertexBindingDescs);
+    const std::vector<VkVertexInputBindingDescription>& vertexBindingDescs = vertexInputLayout.m_vertexBindingDescs;
     for (const auto &vertextAttribDesc : vertexInputLayout.m_vertexAttribDescs)
     {
         vertexAttribDescs.push_back(vertextAttribDesc);
@@ -151,7 +119,7 @@ void ShadowRenderPipeline::CreatePipeline(VkRenderPass renderPass, const Vulkan:
     pipelineCreateInfo.pColorBlendState = &colorBlendingInfo;
     pipelineCreateInfo.pDepthStencilState = &depthStencilInfo;
     pipelineCreateInfo.pDynamicState = &dynStatesInfo;
-    pipelineCreateInfo.layout = m_PipelineLayout;
+    pipelineCreateInfo.layout = pipelineLayout;
     pipelineCreateInfo.renderPass = renderPass;
     pipelineCreateInfo.subpass = 0;
     pipelineCreateInfo.basePipelineHandle = VK_NULL_HANDLE;

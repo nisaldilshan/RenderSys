@@ -29,19 +29,11 @@ void Model::populate()
     m_model->computeProps(); // just to print the number of vertices and indices
     m_model->loadTextures();
     m_model->loadMaterials();
-    m_model->loadJointData();
-    m_model->loadInverseBindMatrices();
+    m_model->loadSkins();
+    m_model->loadAnimations();
 
     // traverse through GLTF Scene nodes and prepare graph
     m_model->getNodeGraphs();
-    m_model->loadSkeletons();
-    m_model->loadAnimations();
-    m_model->loadjointMatrices();
-}
-
-void Model::applyVertexSkinningOnCPU(RenderSys::VertexBuffer& vertexBuffer)
-{
-    m_model->applyVertexSkinning(vertexBuffer);
 }
 
 const std::vector<std::shared_ptr<Texture>> &Model::getTextures() const

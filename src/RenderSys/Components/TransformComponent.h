@@ -40,6 +40,9 @@ namespace RenderSys
         void SetDirtyFlag();
         bool GetDirtyFlag() const;
         void SetInstance(std::shared_ptr<RenderSys::InstanceBuffer> instanceBuffer, uint32_t instanceIndex);
+        // The slot this transform writes its global matrix into, if SetInstance gave it one (else a null buffer)
+        const std::shared_ptr<RenderSys::InstanceBuffer>& GetInstanceBuffer() const { return m_InstanceBuffer; }
+        uint32_t GetInstanceIndex() const { return m_InstanceIndex; }
         void SetChangeNotifyCallback(std::function<void(const glm::vec3&, const glm::vec3&)> callback)
         {
             m_changeNotifyCallback = std::move(callback);
@@ -72,7 +75,7 @@ namespace RenderSys
         glm::mat4 m_Parent = glm::mat4(1.0f);
 
         std::shared_ptr<RenderSys::InstanceBuffer> m_InstanceBuffer;
-        uint32_t m_InstanceIndex;
+        uint32_t m_InstanceIndex = 0;
 
         std::function<void(const glm::vec3&, const glm::vec3&)> m_changeNotifyCallback;
     };

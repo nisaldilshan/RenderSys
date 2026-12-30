@@ -5,12 +5,15 @@
 namespace RenderSys
 {
 
-struct InstanceData
+// Must match InstanceData in src/resources/Shaders/instance-transform.glsl
+struct alignas(16) InstanceData
 {
     glm::mat4 m_ModelMatrix;
-    //glm::mat4 m_NormalMatrix;
+    // Index of the instance's first matrix in the scene's JointMatrixBuffer. Only skinned meshes read it.
+    uint32_t m_FirstJointMatrix = 0;
 };
-    
+static_assert(sizeof(InstanceData) == 80);
+
 class InstanceBuffer
 {
 public:
@@ -25,6 +28,7 @@ public:
     InstanceBuffer &operator=(InstanceBuffer &&) = delete;
 
     void SetInstanceData(uint32_t index, glm::mat4 const& modelMatrix);
+    void SetFirstJointMatrix(uint32_t index, uint32_t firstJointMatrix); // from JointMatrixBuffer::Allocate
     void Update();
     const glm::mat4& GetModelMatrix(uint32_t index) const;
     std::shared_ptr<Buffer> GetBuffer() const { return m_buffer; }
